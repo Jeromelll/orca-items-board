@@ -1,5 +1,5 @@
 // Pure view helpers used by the panel (moved here so they can be unit-tested without JSX).
-import type { BoardItem } from './protocol'
+import type { BoardItem, BoardQuestionDecision } from './protocol'
 
 export type ColumnKey = 'needs_you' | 'in_progress' | 'waiting' | 'planned' | 'closed'
 export type BadgeTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
@@ -11,15 +11,44 @@ export interface ColumnDef {
 }
 
 export const OPEN_COLUMNS: readonly ColumnDef[] = [
-  { key: 'needs_you', title: 'Needs you', tone: 'warning' },
-  { key: 'in_progress', title: 'In progress', tone: 'accent' },
-  { key: 'waiting', title: 'Waiting', tone: 'neutral' },
-  { key: 'planned', title: 'Planned', tone: 'neutral' }
+  { key: 'needs_you', title: '需要你', tone: 'warning' },
+  { key: 'in_progress', title: '进行中', tone: 'accent' },
+  { key: 'waiting', title: '等待中', tone: 'neutral' },
+  { key: 'planned', title: '已计划', tone: 'neutral' }
 ]
 
-export const CLOSED_COLUMN: ColumnDef = { key: 'closed', title: 'Closed', tone: 'neutral' }
+export const CLOSED_COLUMN: ColumnDef = { key: 'closed', title: '已关闭', tone: 'neutral' }
 
 export const ALL_COLUMNS: readonly ColumnDef[] = [...OPEN_COLUMNS, CLOSED_COLUMN]
+
+const STATUS_LABELS: Record<string, string> = {
+  needs_you: '需要你',
+  in_progress: '进行中',
+  waiting: '等待中',
+  planned: '已计划',
+  done: '已完成',
+  canceled: '已取消',
+  cancelled: '已取消'
+}
+
+/** Chinese label used by Orca's native Items UI for an item status. */
+export function statusLabel(status: string): string {
+  return STATUS_LABELS[status] ?? status
+}
+
+/** Native-like badge tone for an item status; closed statuses are muted. */
+export function statusTone(status: string): BadgeTone {
+  switch (status) {
+    case 'needs_you':
+      return 'warning'
+    case 'in_progress':
+      return 'accent'
+    case 'done':
+      return 'success'
+    default:
+      return 'neutral'
+  }
+}
 
 /** Maps an Orca item status onto one of the five board columns. */
 export function columnOf(status: string): ColumnKey {
@@ -74,6 +103,84 @@ export function filterItems(
       .toLowerCase()
     return tokens.every((token) => haystack.includes(token))
   })
+}
+
+/**
+ * The current filtered board list used by detail navigation: bot filter + search, closed items
+ * only when the closed column is shown, ordered newest activity first like the board columns.
+ */
+export function boardListItems(
+  items: readonly BoardItem[],
+  botFilter: string,
+  query: string,
+  showClosed: boolean
+): BoardItem[] {
+  const filtered = filterItems(items, botFilter, query)
+  const visible = showClosed ? filtered : filtered.filter((item) => !isClosedStatus(item.status))
+  return [...visible].sort(
+    (a, b) => b.updatedAt - a.updatedAt || b.number - a.number || a.botName.localeCompare(b.botName)
+  )
+}
+
+export interface DetailPosition {
+  /** Zero-based index in the current list, or -1 when the item is not in it. */
+  index: number
+  total: number
+  prev: BoardItem | null
+  next: BoardItem | null
+}
+
+/** Locates the current item in a list and returns its immediate neighbors for 上一个/下一个. */
+export function detailPosition(items: readonly BoardItem[], number: number): DetailPosition {
+  const total = items.length
+  const index = items.findIndex((item) => item.number === number)
+  if (index < 0) return { index: -1, total, prev: null, next: null }
+  return {
+    index,
+    total,
+    prev: items[index - 1] ?? null,
+    next: items[index + 1] ?? null
+  }
+}
+
+/** Composes the single comment that answers one or more needs-you decisions. */
+export function composeAnswerText(
+  decisions: readonly BoardQuestionDecision[],
+  choices: Readonly<Record<string, readonly string[]>>,
+  other: string
+): string {
+  const lines: string[] = []
+  decisions.forEach((decision, index) => {
+    const selected = (choices[String(index)] ?? []).map((label) => label.trim()).filter(Boolean)
+    if (selected.length > 0) {
+      lines.push(`${decision.prompt}：${selected.join('、')}`)
+    }
+  })
+  const free = other.trim()
+  if (free) {
+    if (lines.length === 0) return free
+    lines.push(`补充：${free}`)
+  }
+  return lines.join('\n')
+}
+
+/** Parses the needs-you option textarea: one option per line, optional `label | detail`. */
+export function parseOptionLines(raw: string): string[] {
+  const options: string[] = []
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const pipe = line.indexOf('|')
+    if (pipe < 0) {
+      options.push(line)
+      continue
+    }
+    const label = line.slice(0, pipe).trim()
+    const detail = line.slice(pipe + 1).trim()
+    if (!label) continue
+    options.push(detail ? `${label} | ${detail}` : label)
+  }
+  return options
 }
 
 export interface ColumnBucket {

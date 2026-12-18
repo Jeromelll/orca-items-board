@@ -22,7 +22,7 @@ const demoRequests = () => ({
   'items.snapshot': () => demoSnapshot(),
   'items.detail': (input: { number: number }) => demoDetail(input.number),
   'items.comment': () => ok('已评论 #12'),
-  'items.setStatus': () => ok('已把 #12 改为 in_progress'),
+  'items.setStatus': () => ok('已把 #12 改为 进行中'),
   'items.update': () => ok('已保存 #12 的修改'),
   'items.reassign': () => ok('已把 #12 转派给主人'),
   'items.add': () => ok('已在 Ada 新建工单 #26', 26)
@@ -44,6 +44,18 @@ export default defineCheck({
   },
   detail: {
     persisted: { plugin: { selectedItem: 12 } },
+    requests: demoRequests()
+  },
+  detailWaiting: {
+    persisted: { plugin: { selectedItem: 7 } },
+    requests: demoRequests()
+  },
+  detailClosed: {
+    persisted: { plugin: { selectedItem: 3, showClosed: true } },
+    requests: demoRequests()
+  },
+  detailCanceled: {
+    persisted: { plugin: { selectedItem: 4, showClosed: true } },
     requests: demoRequests()
   },
   detailError: {

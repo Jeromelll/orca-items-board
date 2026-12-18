@@ -1,6 +1,6 @@
 # Orca Items Board（跨 Bot 工单看板）
 
-一个 Orca 桌面端侧边栏插件：把本机所有 Orca Bot 的 Items（工单）聚合成一块看板，并按工单所属 bot 的会话身份直接操作——评论、改状态、编辑字段、转派、新建工单，不用再逐个 bot 点进去。
+一个 Orca 桌面端侧边栏插件：把本机所有 Orca Bot 的 Items（工单）聚合成一块看板，并按工单所属 bot 的会话身份直接操作——评论、改状态、编辑字段、转派、新建工单，不用再逐个 bot 点进去。详情页按 Orca 原生 Items 的阅读视图重做：中文标签、就地编辑、可点击的「需要你」选项、按时间混排的评论与动态。
 
 ![工单看板截图（假数据演示）](docs/screenshots/board.png)
 
@@ -18,17 +18,25 @@ orca bot item list --bot '<bot 名>' --all --limit 100 --json
 
 ## 特性
 
-- **按状态分列**：`Needs you` / `In progress` / `Waiting` / `Planned`。`Done` 与 `Canceled` 归入第五列 `Closed`，默认折叠，可在面板顶部用「显示已关闭列」开关打开。
+- **按状态分列**：`需要你` / `进行中` / `等待中` / `已计划`。`已完成` 与 `已取消` 归入第五列 `已关闭`，默认折叠，可在面板顶部用「显示已关闭列」开关打开。
 - **卡片信息**：item 编号（`#147`）、标题、所属 bot、最近更新时间、等待内容 / 需要你提问。点击卡片进入详情面板。
 - **顶部工具**：按 bot 筛选（下拉单选，带每个 bot 的工单数）；全文搜索（编号、标题、bot 名、描述、完成标准、等待内容、提问、关闭说明等字段，空格分词为 AND）；「新建工单」；手动刷新按钮；总数、各状态列计数、最后刷新时间。
-- **详情面板**：完整标题、bot、状态、负责人、所属会话、描述、完成标准、等待说明、需要你上下文/问题/选项、关闭说明、链接（kind / 标题 / 状态）和最近动态（创建、状态变化、评论、链接、转派等）。支持返回看板与刷新详情，错误就地显示。
+- **详情面板（原生风格阅读视图）**：`事项 #N · 聊天标题` + 标题、中文状态徽章、bot、版本、负责人、聊天；`第 x 项，共 y 项` 与「上一个事项 / 下一个事项」按当前筛选（bot / 搜索 / 已关闭列显示）导航；右上角刷新详情。
+  - **标题 / 描述 / 完成标准**：描述与完成标准用 Orca `Markdown` 渲染；每项旁有编辑图标，点击后就地切换输入框，保存时只提交改动过的字段。空字段显示「暂无描述 / 暂无完成标准」。
+  - **操作行**：`完成` 一键完成；`取消事项` 展开原因输入后确认；`更多` 状态下拉提供「需要你 / 进行中 / 等待中 / 已计划」：进行中 / 已计划直接生效，等待中弹出「`标题` 在等待什么？」输入（`在等待…`，取消 / 设为等待中），需要你展开「向主人提问」表单（背景说明必填、可选问题以 `?` 结尾且 <140 字、选项每行一个并支持 `选项 | 说明`）。
+  - **负责人 / 转派**：显示 `负责人：名称`；点「转派」展开选择（主人 / 各 bot）、可选备注与提醒「转派给另一个 bot 会唤醒它」。
+  - **需要你卡片**：用 Markdown 显示上下文，逐题列出问题与可点击选项（推荐项标「推荐」、显示选项说明）；单选可直接点击发送，多选先勾选再点「发送回答」；另有「其他…」（`你的回答…`）自由文本。多题答案合成一条评论，通过 `--status in-progress --comment <回答>` 写入并移到进行中。
+  - **动态与评论**：事件按时间从旧到新混排，评论显示为带作者与相对时间的 Markdown 卡片，其余事件是一行中文句子（添加了此事项、将此事项移至…、更改了“…”等）；默认显示最近 20 条，可点「显示更早的」展开。提问评论已在「需要你」卡片展示时不重复显示。底部评论框（`添加评论…` / 需要你时 `回复或选择一个选项`）与「评论」按钮；写入失败保留草稿。
+  - **等待与关闭**：等待中显示等待说明与时间；已关闭显示 `已完成：…` / `已取消：…`，隐藏字段编辑与状态操作，只保留「重新打开」（改为进行中）与评论。
+  - **链接**：`链接` 区显示 PR / 议题 / 自动化 / URL / 文件等，http(s) 链接点击时通过宿主 `shell.openExternal` 打开，其余为纯文本。
+  - 所有写入携带 `--expected-version`；并发冲突显示错误并刷新快照与详情；操作中显示提交中并禁用按钮，错误与成功提示就地显示；缺少 `chatId` 时禁用写入并提示刷新看板。
 - **操作**：
   - **评论**：任意状态（含已关闭）都可发表评论。
-  - **改状态**（仅进行中的工单）：计划中 `planned`、进行中 `in_progress`、等待 `waiting`（必填一行 ≤200 字的等待说明）、需要你 `needs_you`（必填上下文，可选一行以 `?` 结尾且 <140 字的问题）、完成 `done`、取消 `canceled`（必填取消原因）。
-  - **编辑字段**（仅进行中的工单）：标题（≤200 字）、描述、完成标准。
-  - **转派**（仅进行中的工单）：转派给主人（不唤醒 bot）或另一个 bot（会唤醒它）。
-  - **新建工单**：选择目标 bot，填写标题（必填）、描述、完成标准与初始状态（`planned` / `in_progress`），以该 bot 的会话身份创建。
-  - 所有状态/字段/转派写入都携带 `--expected-version`，并发修改会失败并提示 CLI 错误后刷新最新数据；不会自动添加 `--force`，Orca 因关联中的开放工作拒绝关闭时会原样显示 CLI 错误。操作进行中禁用按钮；成功后强制刷新快照与详情并清空草稿；失败显示错误码与消息，不做乐观假更新。
+  - **状态操作**：`完成`（直接完成）、`取消事项`（必填原因）、`更多` 中的需要你 / 进行中 / 等待中 / 已计划；已关闭工单提供 `重新打开`。需要你表单支持背景说明、问题与逐行选项（转为多个 `--option`）。
+  - **编辑字段**：标题（≤200 字）、描述、完成标准，就地编辑且只提交变更字段；已关闭工单隐藏编辑。
+  - **转派**：转派给主人（不唤醒 bot）或另一个 bot（会唤醒它），可选备注。
+  - **新建工单**：按钮展开表单，选择目标 bot，填写标题（必填）、描述、完成标准与状态（已计划 / 进行中），以该 bot 的会话身份创建。
+  - 所有状态/字段/转派写入都携带 `--expected-version`，并发修改会失败并提示 CLI 错误后刷新最新数据；不会自动添加 `--force`，Orca 因关联中的开放工作拒绝关闭时会原样显示 CLI 错误。操作进行中禁用按钮；成功后强制刷新快照与详情并清空草稿；失败显示错误码与消息，不做乐观假更新；缺少 `chatId` 时禁用写入并提示。
 - **秒开与后台刷新**：最近一次成功快照会写入插件存储（`snapshot.v1`）。worker 被 Orca 回收后再次打开面板，先立即显示这份缓存（约 10 毫秒内），顶部显示「正在刷新…」，随后在后台完成实时汇总并替换为最新数据；详情面板、筛选和滚动状态不会被重置。没有缓存时等待实时汇总（通常约 1 秒）。
 - **自动刷新**：每 45 秒刷新一次；只在面板可见时触发；同一时刻只允许一个刷新任务（worker 侧合并并发请求），不会把 CLI 刷爆。后台刷新失败时保留上次数据并显示行内警告。
 - **明确的失败反馈**：找不到 `orca` 命令、CLI 超时、单个 bot 读取失败都会在面板中显示错误或警告，不会空白；部分 bot 失败时仍展示其余 bot 的工单。
@@ -54,7 +62,7 @@ orca plugin install Jeromelll/orca-items-board --json
 orca plugin install Jeromelll/orca-items-board --approve <fingerprint> --json
 ```
 
-安装后的 plugin key 为 `jeromelll.bot-items-board`。也可以指定版本标签，例如 `Jeromelll/orca-items-board@v1.1.1`。
+安装后的 plugin key 为 `jeromelll.bot-items-board`。也可以指定版本标签，例如 `Jeromelll/orca-items-board@v1.2.0`。
 
 更新已安装版本：
 
@@ -99,13 +107,13 @@ orca plugin open local.bot-items-board --panel items-board
 
 ### 操作说明
 
-1. 顶部状态徽章显示当前筛选结果下各状态数量（`Needs you`、`In progress`、`Waiting`、`Planned`、`Closed`），下方显示总数、最后刷新时间和提示。
+1. 顶部状态徽章显示当前筛选结果下各状态数量（`需要你`、`进行中`、`等待中`、`已计划`、`已关闭`），下方显示总数、最后刷新时间和提示。
 2. 搜索框输入关键词即时过滤（空格分词、AND 匹配）；清空即恢复。
 3. bot 下拉框选择某个 bot 只看它的工单；选回「全部 bot」恢复。
-4. 开关「显示已关闭列」决定是否显示第五列 `Closed`（偏好会持久化）。
+4. 开关「显示已关闭列」决定是否显示第五列 `已关闭`（偏好会持久化）。
 5. 右上角「新建工单」展开表单，选择目标 bot 并填写标题等字段后创建。
-6. 点击任意卡片打开详情面板：查看完整字段、链接、问题和最近动态；下方可评论、改状态、编辑字段、转派。已关闭的工单只能评论。
-7. 「刷新」手动强制刷新快照（绕过 worker 的 15 秒短期缓存与持久缓存，等待实时汇总完成）；详情面板的「刷新详情」重新读取当前工单。
+6. 点击任意卡片打开详情阅读视图：查看标题、描述、完成标准、需要你选项、链接、动态与评论；操作行可完成、取消、改状态（更多）、转派、就地编辑字段；需要你卡片可直接点选项或填写「其他…」作答；已关闭工单可重新打开或评论。
+7. 「刷新」手动强制刷新快照（绕过 worker 的 15 秒短期缓存与持久缓存，等待实时汇总完成）；详情右上角刷新图标重新读取当前工单。
 8. 看板列较宽（256px），窄侧边栏中可左右滑动查看全部列；每列最多显示 60 张卡片，超出会提示用搜索或 bot 筛选缩小范围。
 
 ## 写操作怎么工作
@@ -132,9 +140,9 @@ orca plugin open local.bot-items-board --panel items-board
 - **bot 列表**：读取 `~/.orca/bots/<dir>/bot.json` 的 `id` / `name` / `agent`（若有 `paused` 则采用，缺省 `false`）；跳过损坏或没有名称的文件，按名称去重。目录不可读或没有有效 bot 时退回 `orca bot list --json` 的 `result.bots[]`。
 - **工单列表**：对每个 bot 调用 `orca bot item list --bot <name> --all --limit 100 --json`；若结果带 `nextCursor`，继续带 `--cursor <c>` 取下一页。
 - **工单详情**：`orca bot item show <number> --json` 的 `result.item` 与 `result.events`。快照与详情都保留 `version` 与 `chat.id` 用于写入。
-- **状态映射**：`needs_you` / `in_progress` / `waiting` / `planned` 对应前四列；`done` 和 `canceled` 归入 `Closed`；其他未知状态暂归入 `Planned`。CLI 写入状态参数分别为 `--status planned|in-progress|waiting|needs-you|done|canceled`。
+- **状态映射**：内部状态仍为 `needs_you` / `in_progress` / `waiting` / `planned` / `done` / `canceled`；前三列与 `已计划` 对应前四列，`done` 和 `canceled` 归入 `已关闭`；界面标签沿用 Orca 原生中文名（需要你 / 进行中 / 等待中 / 已计划 / 已完成 / 已取消）。其他未知状态暂归入 `已计划`。CLI 写入状态参数分别为 `--status planned|in-progress|waiting|needs-you|done|canceled`。
 - **Waiting 内容**：取 `item.wait` 的文本；兼容 `note` / `message` / `reason` 字段及纯字符串。
-- **Needs you 内容**：取 `item.question` 的文本；详情还会从对应事件或最近带 `ask` 的事件里还原上下文、问题和选项。
+- **Needs you 内容**：取 `item.question` 的文本；详情优先从对应事件或最近带 `ask` 的事件里还原上下文、问题和选项，CLI 新版 `item.question.decisions`（`question` / `replies`）也作为回退来源。回答时合成一条评论，用 `bot item set <n> --expected-version <v> --status in-progress --comment <回答>` 写入，由 CLI 自动移到「进行中」。
 - **时间**：卡片相对时间使用 `item.updatedAt`；顶层「更新于 HH:mm」使用本次快照的 `fetchedAt`。
 
 ### 并发与限额
@@ -170,9 +178,10 @@ worker 通过 `child_process.execFile` 调用 CLI（不经过 shell，参数按 
 - 通过 `ORCA_AGENT_SESSION_ID` 以 bot 会话身份调用 CLI 的写路径依赖当前 Orca CLI（1.4.312 实测通过）；若未来 Orca 改动写入校验方式，需要相应更新。
 - 依赖 `~/.orca/bots/<dir>/bot.json` 与 `orca bot item list/show --json` 的输出结构（按 Orca 1.4.312 的字段实现）；`bot.json` 没有 `paused` 字段时按 `false` 处理，只有退回 `orca bot list` 才能拿到真实 `paused`。若未来 CLI 或文件名改动，需要相应更新。
 - 持久缓存是插件存储里的单个 JSON 值，受 Orca 单值大小上限（约 256 KiB）约束；实测当前 38 个 bot、约 160 条工单的快照约 180 KiB。超过上限时写入失败只在 worker 日志记录，不阻断实时快照，下次打开需等待实时汇总。
-- 已关闭工单只能评论，不提供重开与字段编辑；附件上传、快回答问题按钮、链接增删不在本版本范围。
+- 不支持原生 UI 的「暂缓」（snooze）：本机 CLI 没有 snooze 参数，版本内不提供该入口。
+- 「需要你」提问不提供「跳过」按钮；附件上传、链接增删、把回答标成主人评论不在本版本范围——回答以工单所属 bot 会话身份写成一条普通评论（带 `--status in-progress`，所以活动里归为 Bot 评论并由 owner 侧触发状态变化）。
 - bot 筛选是单选下拉，不是多选；自动刷新间隔固定 45 秒，不可在界面里配置。
-- 每列最多渲染 60 张卡片；条目很多时靠搜索、bot 筛选或打开/关闭 Closed 列来缩小范围。
+- 每列最多渲染 60 张卡片；条目很多时靠搜索、bot 筛选或打开/关闭「已关闭」列来缩小范围。
 - 组件面板不能写自定义 CSS，视觉由 Orca 原生组件与主题变量决定；未在 Orca 浏览器客户端或 `orca serve`（无窗口）上测试。
 - 未提交 Orca 官方/社区 catalog；安装来源仅为 GitHub 仓库或本地目录。
 
@@ -185,10 +194,10 @@ src/
   board.ts          跨 bot 枚举（bot.json + CLI 兜底）、分页、并发池、限流、字段归一化与详情归一化
   board-view.ts     状态映射、筛选、分列排序（纯函数）
   worker.ts         trusted-worker 入口：snapshot/detail 与写操作 handler、内存/持久缓存与失效
-  panel.tsx         组件面板（看板 + 详情操作，stale-while-revalidate）
+  panel.tsx         组件面板（看板 + 原生风格详情阅读视图 / 就地交互，stale-while-revalidate）
   mock.ts           假数据（测试 / check / 截图用）
   *.test.ts(x)      单元测试与面板测试（orca/testing）
-  panel.check.ts    plugin check 场景：populated / empty / closedShown / detail / detailError / dark / partial / error
+  panel.check.ts    plugin check 场景：populated / empty / closedShown / detail / detailWaiting / detailClosed / detailCanceled / detailError / dark / partial / error
 docs/screenshots/   假数据渲染截图
 ```
 

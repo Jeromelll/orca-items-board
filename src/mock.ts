@@ -1,4 +1,5 @@
 // Fake demo data for tests, `plugin check` and screenshots. No real Orca items or personal data.
+import { statusLabel } from './board-view'
 import type {
   BoardBot,
   BoardItem,
@@ -253,6 +254,7 @@ export function demoSnapshot(
 
 const DEMO_QUESTION: BoardQuestionDetail = {
   text: '运费条款按 A 版还是 B 版走？你圈一下我就回信。',
+  eventId: 'e106',
   context: '报价单里有两版运费条款，需要圈定一版再回复供应商。A 版单价低但账期短，B 版单价高 2% 但可月结。',
   decisions: [
     {
@@ -285,51 +287,69 @@ export function demoDetail(number: number, now: number = Date.now()): BoardItemD
           : [])
       ]
     : []
+  const finalMove =
+    item.status === 'done'
+      ? '将此事项标记为已完成'
+      : item.status === 'canceled'
+        ? '取消了此事项'
+        : `将此事项移至 ${statusLabel(item.status)}`
+  const events: BoardItemDetail['events'] = [
+    {
+      id: 'e101',
+      kind: 'made',
+      actor: 'Bot',
+      actorKind: 'bot',
+      at: item.createdAt ?? now - hour,
+      text: '添加了此事项'
+    },
+    {
+      id: 'e102',
+      kind: 'linked',
+      actor: 'Bot',
+      actorKind: 'bot',
+      at: (item.createdAt ?? now - hour) + 5 * minute,
+      text: '关联了 dispatch:ctx_demo'
+    },
+    {
+      id: 'e103',
+      kind: 'status',
+      actor: 'Bot',
+      actorKind: 'bot',
+      at: now - 2 * hour,
+      text: '将此事项移至 进行中'
+    },
+    {
+      id: 'e104',
+      kind: 'commented',
+      actor: 'Bot',
+      actorKind: 'bot',
+      at: now - 30 * minute,
+      text: '已经核对完两版运费条款，等你确认走哪一版。'
+    }
+  ]
+  if (item.status === 'needs_you') {
+    // The ask comment itself: the panel shows it in the 需要你 card, not twice in the feed.
+    events.push({
+      id: 'e106',
+      kind: 'commented',
+      actor: 'Bot',
+      actorKind: 'bot',
+      at: now - 6 * minute,
+      text: DEMO_QUESTION.context ?? DEMO_QUESTION.text
+    })
+  }
+  events.push({
+    id: 'e105',
+    kind: 'status',
+    actor: '主人',
+    actorKind: 'owner',
+    at: now - 5 * minute,
+    text: finalMove
+  })
   return {
     item,
     links,
     question: item.status === 'needs_you' ? DEMO_QUESTION : null,
-    events: [
-      {
-        id: 'e101',
-        kind: 'made',
-        actor: 'Bot',
-        actorKind: 'bot',
-        at: item.createdAt ?? now - hour,
-        text: '创建了工单'
-      },
-      {
-        id: 'e102',
-        kind: 'linked',
-        actor: 'Bot',
-        actorKind: 'bot',
-        at: (item.createdAt ?? now - hour) + 5 * minute,
-        text: '关联了 dispatch:ctx_demo'
-      },
-      {
-        id: 'e103',
-        kind: 'status',
-        actor: 'Bot',
-        actorKind: 'bot',
-        at: now - 2 * hour,
-        text: 'planned → in_progress'
-      },
-      {
-        id: 'e104',
-        kind: 'commented',
-        actor: 'Bot',
-        actorKind: 'bot',
-        at: now - 30 * minute,
-        text: '已经核对完两版运费条款，等你确认走哪一版。'
-      },
-      {
-        id: 'e105',
-        kind: 'status',
-        actor: '主人',
-        actorKind: 'owner',
-        at: now - 5 * minute,
-        text: `${item.status === 'needs_you' ? 'in_progress → needs_you' : 'in_progress → ' + item.status}`
-      }
-    ]
+    events
   }
 }

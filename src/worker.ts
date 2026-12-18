@@ -3,6 +3,7 @@
 import type { JsonValue } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { collectBoard, itemFromCommandResult, normalizeDetail, type CollectOptions } from './board'
+import { statusLabel } from './board-view'
 import {
   botChatEnv,
   createRunOrca,
@@ -302,19 +303,34 @@ export function createWorker(deps: WorkerDeps): (orca: OrcaWorkerApi) => void {
         '--status',
         STATUS_FLAGS[status]
       ]
-      if (status === 'waiting') {
-        const note = requireText(payload.note, '等待说明')
-        oneLineText(note, '等待说明', 200)
-        args.push('--note', note)
-      } else if (status === 'needs_you') {
-        const comment = requireText(payload.comment, '需要你说明')
-        args.push('--comment', comment)
-        if (typeof payload.ask === 'string' && payload.ask.trim()) {
-          const ask = payload.ask.trim()
+      const rawComment = typeof payload.comment === 'string' ? payload.comment.trim() : ''
+      if (status === 'needs_you') {
+        if (!rawComment) throw invalid('需要你说明不能为空')
+        args.push('--comment', rawComment)
+        const ask = typeof payload.ask === 'string' ? payload.ask.trim() : ''
+        if (ask) {
           oneLineText(ask, '问题', 139)
           if (!/[?？]$/.test(ask)) throw invalid('问题必须以 ? 结尾')
           args.push('--ask', ask)
         }
+        if (payload.options !== undefined) {
+          if (!Array.isArray(payload.options)) throw invalid('选项必须逐行提供')
+          const options = payload.options
+            .map((option) => (typeof option === 'string' ? option.trim() : ''))
+            .filter((option) => option.length > 0)
+          if (options.length > 0 && !ask) throw invalid('添加选项时还需要填写问题')
+          for (const option of options) {
+            oneLineText(option, '选项', 240)
+            args.push('--option', option)
+          }
+        }
+      } else {
+        if (rawComment) args.push('--comment', rawComment)
+      }
+      if (status === 'waiting') {
+        const note = requireText(payload.note, '等待说明')
+        oneLineText(note, '等待说明', 200)
+        args.push('--note', note)
       } else if (status === 'done') {
         if (typeof payload.note === 'string' && payload.note.trim()) {
           args.push('--note', payload.note.trim())
@@ -324,8 +340,7 @@ export function createWorker(deps: WorkerDeps): (orca: OrcaWorkerApi) => void {
         args.push('--reason', reason)
       }
       args.push('--json')
-      const label = Object.entries(STATUS_FLAGS).find(([, flag]) => flag === STATUS_FLAGS[status])?.[0]
-      return mutation(args, ref.chatId, `已把 #${ref.number} 改为 ${label ?? status}`)
+      return mutation(args, ref.chatId, `已把 #${ref.number} 改为 ${statusLabel(status)}`)
     })
 
     orca.panels.handle('items.update', async (input): Promise<MutationResult> => {

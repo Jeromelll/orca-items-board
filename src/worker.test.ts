@@ -646,3 +646,109 @@ test('invalidates the snapshot cache after a successful mutation', async () => {
   assert.equal(runner.counts().itemCalls, 2)
   await worker.deactivate()
 })
+
+test('sends answer comments with in-progress status and needs-you quick-reply options', async () => {
+  const calls: string[][] = []
+  const run: RunOrca = async (args) => {
+    calls.push(args)
+    return envelope({ item: { number: 1, status: 'in_progress', version: 6 } })
+  }
+  const worker = await mountWorker(
+    { default: createWorker({ run, now: () => 1_000 }) },
+    { host: mockHost() }
+  )
+
+  await worker.request('items.setStatus', {
+    number: 1,
+    chatId: 'chat-1',
+    status: 'in_progress',
+    expectedVersion: 5,
+    comment: '运费条款按 A 版还是 B 版走？：B 版：单价高 2%、月结'
+  })
+  const answerCall = calls[calls.length - 1]
+  assert.deepEqual(answerCall, [
+    'bot',
+    'item',
+    'set',
+    '1',
+    '--expected-version',
+    '5',
+    '--status',
+    'in-progress',
+    '--comment',
+    '运费条款按 A 版还是 B 版走？：B 版：单价高 2%、月结',
+    '--json'
+  ])
+
+  await worker.request('items.setStatus', {
+    number: 1,
+    chatId: 'chat-1',
+    status: 'planned',
+    expectedVersion: 5,
+    comment: '先放回计划'
+  })
+  const plannedCall = calls[calls.length - 1]
+  assert.equal(plannedCall[plannedCall.indexOf('--status') + 1], 'planned')
+  assert.equal(plannedCall[plannedCall.indexOf('--comment') + 1], '先放回计划')
+
+  await worker.request('items.setStatus', {
+    number: 1,
+    chatId: 'chat-1',
+    status: 'needs_you',
+    expectedVersion: 5,
+    comment: '背景说明',
+    ask: '选哪版？',
+    options: ['A 版 | 便宜', 'B 版 | 月结']
+  })
+  const askCall = calls[calls.length - 1]
+  assert.equal(askCall[askCall.indexOf('--comment') + 1], '背景说明')
+  assert.equal(askCall[askCall.indexOf('--ask') + 1], '选哪版？')
+  const optionValues = askCall
+    .map((arg, index) => (arg === '--option' ? askCall[index + 1] : null))
+    .filter((value): value is string => value !== null)
+  assert.deepEqual(optionValues, ['A 版 | 便宜', 'B 版 | 月结'])
+
+  await worker.request('items.update', {
+    number: 1,
+    chatId: 'chat-1',
+    expectedVersion: 5,
+    description: '只改描述'
+  })
+  const updateCall = calls[calls.length - 1]
+  assert.deepEqual(updateCall, [
+    'bot',
+    'item',
+    'set',
+    '1',
+    '--expected-version',
+    '5',
+    '--description',
+    '只改描述',
+    '--json'
+  ])
+
+  await assert.rejects(
+    worker.request('items.setStatus', {
+      number: 1,
+      chatId: 'chat-1',
+      status: 'needs_you',
+      expectedVersion: 5,
+      comment: '背景',
+      options: ['A 版']
+    }),
+    /填写问题/
+  )
+  await assert.rejects(
+    worker.request('items.setStatus', {
+      number: 1,
+      chatId: 'chat-1',
+      status: 'needs_you',
+      expectedVersion: 5,
+      comment: '背景',
+      ask: '选哪版？',
+      options: ['A 版\nB 版']
+    }),
+    /一行/
+  )
+  await worker.deactivate()
+})

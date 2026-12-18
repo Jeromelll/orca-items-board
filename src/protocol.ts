@@ -57,6 +57,8 @@ export interface BoardQuestionDetail {
   text: string
   context: string | null
   decisions: BoardQuestionDecision[]
+  /** Event id of the ask comment, when the ask lives in the activity feed. */
+  eventId?: string | null
 }
 
 export interface BoardEvent {
@@ -132,10 +134,12 @@ export interface SetStatusInput extends ItemRefInput {
   note?: string
   /** Canceled: why it was dropped. */
   reason?: string
-  /** Needs you: context comment. */
+  /** Comment recorded with the move; required when status is needs_you, optional otherwise. */
   comment?: string
   /** Needs you: optional one-line question ending in `?`, under 140 characters. */
   ask?: string
+  /** Needs you: quick-reply options (`label` or `label | detail`), one `--option` each. */
+  options?: string[]
 }
 
 export interface UpdateItemInput extends ItemRefInput {

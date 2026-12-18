@@ -4,6 +4,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { statusLabel } from './board-view'
 import { OrcaCliError, parseOrcaJson, tryParseJson, type RunOrca } from './orca-cli'
 import type {
   BoardBot,
@@ -286,8 +287,13 @@ function normalizeAsk(raw: unknown): BoardQuestionDecision[] {
 function normalizeQuestion(rawItem: RawItem, rawEvents: RawEvent[]): BoardQuestionDetail | null {
   const question = rawItem.question
   if (!question || typeof question !== 'object') return null
-  const record = question as { eventId?: unknown; text?: unknown }
-  const text = asText(record.text)
+  const record = question as {
+    eventId?: unknown
+    text?: unknown
+    gist?: unknown
+    decisions?: unknown
+  }
+  const text = asText(record.text) ?? asText(record.gist)
   if (!text) return null
   const eventId = asText(record.eventId)
   let ask: RawAsk | null = null
@@ -306,9 +312,46 @@ function normalizeQuestion(rawItem: RawItem, rawEvents: RawEvent[]): BoardQuesti
       }
     }
   }
-  const context = ask ? asText(ask.context) : null
-  const decisions = ask ? normalizeAsk(ask) : []
-  return { text, context, decisions }
+  let context = ask ? asText(ask.context) : null
+  let decisions = ask ? normalizeAsk(ask) : []
+  if (decisions.length === 0 && Array.isArray(record.decisions)) {
+    // Newer CLI output carries the decisions directly on item.question too; use it as a fallback
+    // (and accept the { question, replies } shape).
+    for (const entry of record.decisions as unknown[]) {
+      if (!entry || typeof entry !== 'object') continue
+      const rec = entry as {
+        question?: unknown
+        prompt?: unknown
+        replies?: unknown
+        options?: unknown
+        multi?: unknown
+      }
+      const prompt = asText(rec.question) ?? asText(rec.prompt)
+      if (!prompt) continue
+      const rawOptions = Array.isArray(rec.replies)
+        ? rec.replies
+        : Array.isArray(rec.options)
+          ? rec.options
+          : []
+      const options: BoardQuestionOption[] = []
+      for (const option of rawOptions as unknown[]) {
+        if (!option || typeof option !== 'object') continue
+        const recOption = option as { label?: unknown; detail?: unknown; recommended?: unknown }
+        const label = asText(recOption.label)
+        if (!label) continue
+        options.push({
+          label,
+          detail: asText(recOption.detail),
+          recommended: recOption.recommended === true
+        })
+      }
+      decisions.push({ prompt, options, multi: rec.multi === true })
+    }
+  }
+  if (context === null && decisions.length === 0) {
+    context = asText(record.gist)
+  }
+  return { text, context, decisions, eventId }
 }
 
 function actorOf(actor: RawEvent['actor']): { label: string; kind: string } {
@@ -321,49 +364,149 @@ function actorOf(actor: RawEvent['actor']): { label: string; kind: string } {
   return { label: 'Orca', kind }
 }
 
-function eventText(kind: string, data: Record<string, unknown>): string {
-  const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
+function freeText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function personLabel(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim()) return value.trim()
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  if (record.kind === 'owner') return '主人'
+  const name = freeText(record.name) || freeText(record.botName) || freeText(record.ref)
+  if (name) return name
+  return freeText(record.botId) || null
+}
+
+const EDITED_FIELD_LABELS: Record<string, string> = {
+  title: '标题',
+  description: '描述',
+  doneMeans: '完成标准',
+  done_means: '完成标准'
+}
+
+function editedFieldNames(data: Record<string, unknown>): string[] {
+  const fields = data.fields
+  if (Array.isArray(fields)) {
+    return fields.filter((field): field is string => typeof field === 'string' && field.trim() !== '')
+  }
+  if (fields && typeof fields === 'object') {
+    return Object.keys(fields as Record<string, unknown>)
+  }
+  const single = freeText(fields)
+  if (single) return [single]
+  // Older events might only record the new values as top-level fields.
+  return Object.keys(EDITED_FIELD_LABELS).filter((key) => key in data && key !== 'fields')
+}
+
+function linkedLabels(data: Record<string, unknown>): string[] {
+  const raw = Array.isArray(data.links)
+    ? data.links
+    : data.link !== undefined
+      ? [data.link]
+      : []
+  const labels: string[] = []
+  for (const entry of raw as unknown[]) {
+    if (typeof entry === 'string' && entry.trim()) {
+      labels.push(entry.trim())
+      continue
+    }
+    if (!entry || typeof entry !== 'object') continue
+    const record = entry as Record<string, unknown>
+    const label = freeText(record.title) || freeText(record.ref) || freeText(record.kind)
+    if (label) labels.push(label)
+  }
+  return labels
+}
+
+function workerEventText(kind: string): string {
+  const lower = kind.toLowerCase()
+  if (/(start|spawn|launch|begin)/.test(lower)) return '工作者已启动'
+  if (/(complete|finish|done|success|settle)/.test(lower)) return '工作者已完成'
+  if (/(stop|fail|cancel|kill|end|abort)/.test(lower)) return '工作者已停止'
+  return '工作者状态更新'
+}
+
+/** Native-like readable Chinese sentence for a non-comment item event. */
+export function eventText(kindRaw: string, data: Record<string, unknown>): string {
+  const kind = kindRaw.trim()
+  const lower = kind.toLowerCase()
+  const note = freeText(data.note)
   switch (kind) {
-    case 'made':
-      return '创建了工单'
+    case 'made': {
+      const status = freeText(data.status)
+      return status === 'needs_you' || status === 'needs-you' || data.ask
+        ? '添加了此事项，并标记为“需要你”'
+        : '添加了此事项'
+    }
     case 'edited': {
-      const fields = Array.isArray(data.fields)
-        ? data.fields.filter((field): field is string => typeof field === 'string')
-        : []
-      const note = text(data.note)
-      return `编辑了 ${fields.join(', ') || '字段'}${note ? `：${note}` : ''}`
+      const names = editedFieldNames(data)
+      const labels = names.map((name) => EDITED_FIELD_LABELS[name] ?? name)
+      const suffix = note ? `：${note}` : ''
+      return labels.length > 0 ? `更改了“${labels.join('、')}”${suffix}` : `更改了事项${suffix}`
     }
     case 'status': {
-      const from = text(data.from)
-      const to = text(data.to)
-      const note = text(data.note)
-      return `${from || '?'} → ${to || '?'}${note ? `：${note}` : ''}`
+      const from = freeText(data.from)
+      const to = freeText(data.to)
+      if (to === 'done') return '将此事项标记为已完成'
+      if (to === 'canceled' || to === 'cancelled') return '取消了此事项'
+      const label = statusLabel(to || '?')
+      const wasClosed = from === 'done' || from === 'canceled' || from === 'cancelled'
+      const isClosed = to === 'done' || to === 'canceled' || to === 'cancelled'
+      if (wasClosed && !isClosed) return `重新打开了此事项，移至 ${label}`
+      return `将此事项移至 ${label}`
     }
     case 'commented':
-      return text(data.text) || '(空评论)'
+      return freeText(data.text) || '(空评论)'
     case 'linked': {
-      const links = Array.isArray(data.links)
-        ? data.links.filter((entry): entry is string => typeof entry === 'string')
-        : []
-      return `关联了 ${links.join(', ') || '链接'}`
+      const labels = linkedLabels(data)
+      return `关联了 ${labels.length > 0 ? labels.join('、') : '链接'}`
     }
     case 'reassigned': {
-      const from = data.from && typeof data.from === 'object' ? asText((data.from as { name?: unknown }).name) : null
-      const to = data.to && typeof data.to === 'object' ? asText((data.to as { name?: unknown }).name) : null
-      const toOwner =
-        data.to && typeof data.to === 'object' && (data.to as { kind?: unknown }).kind === 'owner'
-      const note = text(data.note)
-      return `转派 ${from ?? '?'} → ${toOwner ? '主人' : to ?? '?'}${note ? `：${note}` : ''}`
+      const toLabel = personLabel(data.to) ?? '?'
+      return `将负责人改为 ${toLabel}${note ? `：${note}` : ''}`
     }
     case 'snoozed':
-      return '暂停提醒'
+    case 'snooze':
+      return `暂缓了提醒${note ? `：${note}` : ''}`
     case 'unsnoozed':
-      return '恢复提醒'
+    case 'unsnooze':
+      return '恢复了提醒'
+    case 'wait':
+    case 'waiting': {
+      const waitData = data.wait
+      const why =
+        freeText(data.text) ||
+        freeText(data.reason) ||
+        note ||
+        freeText(data.summary) ||
+        (waitData && typeof waitData === 'object'
+          ? extractWait(waitData)?.text ?? ''
+          : freeText(waitData))
+      return why ? `正在等待 ${why}` : '正在等待'
+    }
     case 'wait_ended':
       return '等待结束'
+    case 'closed':
+    case 'completed':
+      return '将此事项标记为已完成'
+    case 'canceled':
+    case 'cancelled':
+      return '取消了此事项'
+    case 'reopened':
+      return '重新打开了此事项'
     default:
-      return kind
+      break
   }
+  if (lower.startsWith('worker') || lower.includes('worker_')) return workerEventText(kind)
+  const fallback =
+    freeText(data.text) ||
+    freeText(data.message) ||
+    note ||
+    freeText(data.reason) ||
+    freeText(data.summary)
+  if (fallback) return fallback
+  return `其他动态（${kind || '未知'}）`
 }
 
 function normalizeEvent(raw: RawEvent): BoardEvent | null {
