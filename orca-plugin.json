@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 2,
+  "id": "orca-items-board",
+  "name": "Orca Items Board",
+  "version": "1.0.0",
+  "description": "跨 bot 聚合 Orca Items 的只读看板：按状态分列、按 bot 筛选、全文搜索与自动刷新。",
+  "author": {
+    "name": "Jerome Wang",
+    "url": "https://github.com/Jeromelll"
+  },
+  "repository": "https://github.com/Jeromelll/orca-items-board",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "items-board",
+        "title": "工单看板",
+        "icon": "blocks",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  },
+  "capabilities": []
+}
