@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { extractQuestion, extractWait, normalizeItem } from './board'
+import { extractQuestion, extractWait, itemFromCommandResult, normalizeDetail, normalizeItem } from './board'
 import { bucketItems, columnOf, filterItems } from './board-view'
 import { demoSnapshot } from './mock'
 
@@ -88,4 +88,90 @@ test('maps statuses to columns and filters by bot and search tokens', () => {
   const planned = buckets.columns.find((bucket) => bucket.def.key === 'planned')
   assert.ok(planned)
   assert.equal(planned.items[0].number, 25)
+})
+
+
+test('normalizes detail links, question decisions and activity events', () => {
+  const detail = normalizeDetail({
+    item: {
+      uid: 'u-2',
+      number: 12,
+      title: '确认报价',
+      status: 'needs_you',
+      owner: { botId: 'b1', name: 'Ada' },
+      assignee: { kind: 'bot', name: 'Ada' },
+      chat: { id: 'chat-12', title: '报价核对' },
+      question: { eventId: 'e2', text: '选 A 还是 B？' },
+      links: [
+        { kind: 'url', ref: 'https://example.com', title: '报价单', state: null },
+        { kind: 'dispatch', ref: 'ctx_1', title: '核对', state: 'working' },
+        { kind: 'pr', ref: 'o/r#1', pr: { state: 'open', title: 'Fix' } },
+        { kind: 'automation', ref: 'a1', name: '等回信', active: true }
+      ],
+      version: 3,
+      updatedAt: 500
+    },
+    events: [
+      {
+        id: 'e1',
+        kind: 'commented',
+        actor: { kind: 'bot', botId: 'b1', chatId: 'chat-12' },
+        data: { text: '背景说明' },
+        at: 100
+      },
+      {
+        id: 'e2',
+        kind: 'commented',
+        actor: { kind: 'owner', person: { name: 'Jerome' } },
+        data: {
+          text: '选 A 还是 B？',
+          ask: {
+            context: '两版运费条款',
+            questions: [
+              {
+                prompt: '选 A 还是 B？',
+                options: [
+                  { label: 'A 版', detail: '便宜' },
+                  { label: 'B 版', detail: '月结' }
+                ],
+                recommended: 1,
+                multi: false
+              }
+            ]
+          }
+        },
+        at: 200
+      },
+      { id: 'e3', kind: 'status', actor: { kind: 'bot' }, data: { from: 'planned', to: 'in_progress' }, at: 300 }
+    ]
+  })
+  assert.equal(detail.item.version, 3)
+  assert.equal(detail.item.chatId, 'chat-12')
+  assert.equal(detail.item.botName, 'Ada')
+  assert.deepEqual(detail.links, [
+    { kind: 'url', ref: 'https://example.com', title: '报价单', state: null },
+    { kind: 'dispatch', ref: 'ctx_1', title: '核对', state: 'working' },
+    { kind: 'pr', ref: 'o/r#1', title: 'Fix', state: 'open' },
+    { kind: 'automation', ref: 'a1', title: '等回信', state: 'active' }
+  ])
+  assert.ok(detail.question)
+  assert.equal(detail.question.context, '两版运费条款')
+  assert.equal(detail.question.decisions.length, 1)
+  assert.equal(detail.question.decisions[0].prompt, '选 A 还是 B？')
+  assert.equal(detail.question.decisions[0].options[1].recommended, true)
+  assert.equal(detail.question.decisions[0].options[0].recommended, false)
+  assert.equal(detail.events.length, 3)
+  assert.equal(detail.events[0].actor, 'Bot')
+  assert.equal(detail.events[0].text, '背景说明')
+  assert.equal(detail.events[1].actor, 'Jerome')
+  assert.equal(detail.events[2].text, 'planned → in_progress')
+
+  const parsedItem = itemFromCommandResult({
+    item: { uid: 'u-9', number: 9, title: 'X', status: 'planned', owner: { name: 'Bolt' }, chat: { id: 'c9' }, version: 1 }
+  })
+  assert.ok(parsedItem)
+  assert.equal(parsedItem.number, 9)
+  assert.equal(parsedItem.chatId, 'c9')
+  assert.equal(parsedItem.version, 1)
+  assert.equal(itemFromCommandResult(null), null)
 })

@@ -1,5 +1,6 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { createWorker } from './worker'
+import type { RunOrca } from './orca-cli'
 
 const BOT_LIST = JSON.stringify({
   ok: true,
@@ -149,5 +150,266 @@ test('propagates a total failure when the bot list cannot be read', async () => 
     secondFailed = true
   }
   assert.equal(secondFailed, true)
+  await worker.deactivate()
+})
+
+
+function envelope(result: unknown): string {
+  return JSON.stringify({ ok: true, result })
+}
+
+test('supports item detail and write handlers with bot-chat env and CLI flags', async () => {
+  const calls: { args: string[]; env?: NodeJS.ProcessEnv }[] = []
+  const run: RunOrca = async (args, options) => {
+    calls.push({ args, env: options?.env })
+    if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'show') {
+      return envelope({
+        item: {
+          uid: 'u1',
+          number: 1,
+          title: 'Demo item',
+          status: 'in_progress',
+          owner: { name: 'Ada' },
+          chat: { id: 'chat-1', title: 'Demo chat' },
+          question: null,
+          links: [],
+          version: 2,
+          updatedAt: 5
+        },
+        events: []
+      })
+    }
+    return envelope({ item: { uid: 'u1', number: 1, title: 'Demo item', status: 'in_progress', owner: { name: 'Ada' }, chat: { id: 'chat-1' }, version: 3, updatedAt: 6 } })
+  }
+  const worker = await mountWorker({ default: createWorker({ run, now: () => 1_000 }) }, { host: mockHost() })
+
+  const detail = await worker.request('items.detail', { number: 1 })
+  assert.equal(detail.item.chatId, 'chat-1')
+  assert.equal(detail.item.version, 2)
+  assert.deepEqual(calls[0].args, ['bot', 'item', 'show', '1', '--json'])
+
+  await worker.request('items.comment', { number: 1, chatId: 'chat-1', text: 'hello' })
+  const commentCall = calls[1]
+  assert.deepEqual(commentCall.args, ['bot', 'item', 'comment', '1', '--text', 'hello', '--json'])
+  assert.equal(commentCall.env?.ORCA_AGENT_SESSION_ID, 'chat-1')
+  assert.equal(commentCall.env?.ORCA_AGENT_SESSION_SPAWN_TOKEN, undefined)
+  assert.equal(commentCall.env?.ORCA_AGENT_SESSION_TOOL_TOKEN, undefined)
+  assert.equal(commentCall.env?.ORCA_ENVIRONMENT, undefined)
+  assert.equal(commentCall.env?.ORCA_PAIRING_CODE, undefined)
+  assert.equal(commentCall.env?.ORCA_REMOTE_PAIRING, undefined)
+
+  await worker.request('items.setStatus', {
+    number: 1,
+    chatId: 'chat-1',
+    status: 'waiting',
+    expectedVersion: 3,
+    note: '等回复'
+  })
+  const waitingCall = calls[calls.length - 1]
+  assert.ok(waitingCall.args.includes('--expected-version'))
+  assert.equal(waitingCall.args[waitingCall.args.indexOf('--expected-version') + 1], '3')
+  assert.equal(waitingCall.args[waitingCall.args.indexOf('--status') + 1], 'waiting')
+  assert.equal(waitingCall.args[waitingCall.args.indexOf('--note') + 1], '等回复')
+  assert.equal(waitingCall.args.includes('--force'), false)
+
+  await worker.request('items.setStatus', {
+    number: 1,
+    chatId: 'chat-1',
+    status: 'needs_you',
+    expectedVersion: 3,
+    comment: '背景说明',
+    ask: '选 A 还是 B？'
+  })
+  const needsCall = calls[calls.length - 1]
+  assert.equal(needsCall.args[needsCall.args.indexOf('--status') + 1], 'needs-you')
+  assert.equal(needsCall.args[needsCall.args.indexOf('--comment') + 1], '背景说明')
+  assert.equal(needsCall.args[needsCall.args.indexOf('--ask') + 1], '选 A 还是 B？')
+
+  await worker.request('items.setStatus', {
+    number: 1,
+    chatId: 'chat-1',
+    status: 'canceled',
+    expectedVersion: 3,
+    reason: '方向调整'
+  })
+  const cancelCall = calls[calls.length - 1]
+  assert.equal(cancelCall.args[cancelCall.args.indexOf('--status') + 1], 'canceled')
+  assert.equal(cancelCall.args[cancelCall.args.indexOf('--reason') + 1], '方向调整')
+
+  await worker.request('items.setStatus', {
+    number: 1,
+    chatId: 'chat-1',
+    status: 'done',
+    expectedVersion: 3,
+    note: '完成'
+  })
+  const doneCall = calls[calls.length - 1]
+  assert.equal(doneCall.args[doneCall.args.indexOf('--status') + 1], 'done')
+  assert.equal(doneCall.args[doneCall.args.indexOf('--note') + 1], '完成')
+
+  await worker.request('items.update', {
+    number: 1,
+    chatId: 'chat-1',
+    expectedVersion: 3,
+    title: 'New title',
+    description: 'New description',
+    doneMeans: 'New done means'
+  })
+  const updateCall = calls[calls.length - 1]
+  assert.deepEqual(updateCall.args, [
+    'bot',
+    'item',
+    'set',
+    '1',
+    '--expected-version',
+    '3',
+    '--title',
+    'New title',
+    '--description',
+    'New description',
+    '--done-means',
+    'New done means',
+    '--json'
+  ])
+
+  await worker.request('items.reassign', {
+    number: 1,
+    chatId: 'chat-1',
+    expectedVersion: 3,
+    to: 'bot:Ada',
+    note: '交接'
+  })
+  const reassignCall = calls[calls.length - 1]
+  assert.deepEqual(reassignCall.args, [
+    'bot',
+    'item',
+    'reassign',
+    '1',
+    '--to',
+    'bot:Ada',
+    '--expected-version',
+    '3',
+    '--note',
+    '交接',
+    '--json'
+  ])
+
+  await assert.rejects(
+    worker.request('items.comment', { number: 1, chatId: '', text: 'x' }),
+    /chatId/
+  )
+  await assert.rejects(
+    worker.request('items.setStatus', { number: 1, chatId: 'chat-1', status: 'waiting', expectedVersion: 3 }),
+    /等待说明/
+  )
+  await assert.rejects(
+    worker.request('items.setStatus', { number: 1, chatId: 'chat-1', status: 'waiting', expectedVersion: 3, note: 'a\nb' }),
+    /一行/
+  )
+  await assert.rejects(
+    worker.request('items.setStatus', { number: 1, chatId: 'chat-1', status: 'needs_you', expectedVersion: 3, comment: '背景', ask: '没有问号' }),
+    /结尾/
+  )
+  await assert.rejects(
+    worker.request('items.setStatus', { number: 1, chatId: 'chat-1', status: 'canceled', expectedVersion: 3 }),
+    /取消原因/
+  )
+  await assert.rejects(
+    worker.request('items.update', { number: 1, chatId: 'chat-1', expectedVersion: 3 }),
+    /没有要修改的字段/
+  )
+  await assert.rejects(
+    worker.request('items.reassign', { number: 1, chatId: 'chat-1', expectedVersion: 3, to: 'someone' }),
+    /转派目标/
+  )
+  await worker.deactivate()
+})
+
+test('adds an item with a cached bot chat, preferring an open home chat and reporting no-chat errors', async () => {
+  const calls: { args: string[]; env?: NodeJS.ProcessEnv }[] = []
+  const run: RunOrca = async (args, options) => {
+    calls.push({ args, env: options?.env })
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      const bot = args[args.indexOf('--bot') + 1]
+      if (bot === 'Empty') return envelope({ bot, chats: [] })
+      return envelope({
+        bot,
+        chats: [
+          { id: 'closed-home', home: true, closed: true, lastActivityAt: 999 },
+          { id: 'open-home', home: true, closed: false, lastActivityAt: 10 },
+          { id: 'recent-open', home: false, closed: false, lastActivityAt: 900 },
+          { id: 'closed-old', home: false, closed: true, lastActivityAt: 950 }
+        ]
+      })
+    }
+    if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'add') {
+      return envelope({
+        item: { uid: 'u-new', number: 42, title: 'New item', status: 'planned', owner: { name: 'Ada' }, chat: { id: 'open-home' }, version: 1 }
+      })
+    }
+    throw new Error(`unexpected args ${args.join(' ')}`)
+  }
+  const worker = await mountWorker(
+    { default: createWorker({ run, now: () => 1_000, chatCacheTtlMs: 60_000 }) },
+    { host: mockHost() }
+  )
+  const added = await worker.request('items.add', {
+    botName: 'Ada',
+    title: 'New item',
+    description: 'Details',
+    doneMeans: 'Done',
+    status: 'in_progress'
+  })
+  assert.equal(added.itemNumber, 42)
+  assert.ok(added.message.includes('#42'))
+  assert.equal(calls[0].args[0], 'bot')
+  assert.equal(calls[0].args[1], 'chats')
+  const addCall = calls[1]
+  assert.deepEqual(addCall.args, [
+    'bot',
+    'item',
+    'add',
+    '--title',
+    'New item',
+    '--description',
+    'Details',
+    '--done-means',
+    'Done',
+    '--status',
+    'in-progress',
+    '--json'
+  ])
+  assert.equal(addCall.env?.ORCA_AGENT_SESSION_ID, 'open-home')
+
+  // Chat lookup is cached briefly.
+  await worker.request('items.add', { botName: 'Ada', title: 'Second' })
+  assert.equal(calls.filter((call) => call.args[1] === 'chats').length, 1)
+
+  await assert.rejects(
+    worker.request('items.add', { botName: 'Empty', title: 'No chat' }),
+    /没有可用的聊天会话/
+  )
+  await worker.deactivate()
+})
+
+test('invalidates the snapshot cache after a successful mutation', async () => {
+  const runner = makeRunner()
+  const run: RunOrca = async (args, options) => {
+    if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'comment') {
+      return envelope({ item: { number: 1 } })
+    }
+    return runner.run(args)
+  }
+  const worker = await mountWorker(
+    { default: createWorker({ run, now: () => 1_000, cacheTtlMs: 60_000 }) },
+    { host: mockHost() }
+  )
+  await worker.request('items.snapshot', { force: false })
+  assert.equal(runner.counts().botListCalls, 1)
+  await worker.request('items.snapshot', { force: false })
+  assert.equal(runner.counts().botListCalls, 1)
+  await worker.request('items.comment', { number: 1, chatId: 'chat-1', text: 'update' })
+  await worker.request('items.snapshot', { force: false })
+  assert.equal(runner.counts().botListCalls, 2)
   await worker.deactivate()
 })

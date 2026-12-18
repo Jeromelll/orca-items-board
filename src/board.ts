@@ -1,7 +1,18 @@
 // Aggregates Orca Items across every bot: `orca bot list` + one paginated
 // `orca bot item list --bot <name> --all --limit 100` per bot, with bounded concurrency.
 import { OrcaCliError, parseOrcaJson, type RunOrca } from './orca-cli'
-import type { BoardBot, BoardError, BoardItem, BoardSnapshot } from './protocol'
+import type {
+  BoardBot,
+  BoardError,
+  BoardEvent,
+  BoardItem,
+  BoardItemDetail,
+  BoardLink,
+  BoardQuestionDecision,
+  BoardQuestionDetail,
+  BoardQuestionOption,
+  BoardSnapshot
+} from './protocol'
 
 export const BOTS_CONCURRENCY = 8
 export const PAGE_LIMIT = 100
@@ -11,6 +22,7 @@ export const TOTAL_BUDGET_MS = 75_000
 
 interface RawOwner {
   name?: unknown
+  botId?: unknown
 }
 
 interface RawItem {
@@ -25,8 +37,9 @@ interface RawItem {
   question?: unknown
   owner?: RawOwner | null
   assignee?: { kind?: unknown; name?: unknown } | null
-  chat?: { title?: unknown } | null
+  chat?: { id?: unknown; title?: unknown } | null
   links?: unknown
+  version?: unknown
   updatedAt?: unknown
   createdAt?: unknown
   closedAt?: unknown
@@ -48,6 +61,47 @@ interface RawItemList {
   botName?: unknown
   items?: unknown
   nextCursor?: unknown
+}
+
+interface RawLink {
+  kind?: unknown
+  ref?: unknown
+  title?: unknown
+  state?: unknown
+  pr?: { state?: unknown; title?: unknown } | null
+  issue?: { state?: unknown; title?: unknown } | null
+  name?: unknown
+  active?: unknown
+}
+
+interface RawAskOption {
+  label?: unknown
+  detail?: unknown
+}
+
+interface RawAskQuestion {
+  prompt?: unknown
+  options?: unknown
+  recommended?: unknown
+  multi?: unknown
+}
+
+interface RawAsk {
+  context?: unknown
+  questions?: unknown
+}
+
+interface RawEvent {
+  id?: unknown
+  kind?: unknown
+  actor?: { kind?: unknown; person?: { name?: unknown } | null } | null
+  data?: Record<string, unknown> | null
+  at?: unknown
+}
+
+interface RawShow {
+  item?: RawItem | null
+  events?: unknown
 }
 
 export interface CollectOptions {
@@ -74,6 +128,10 @@ function asTime(value: unknown): number | null {
     return Number.isFinite(parsed) ? parsed : null
   }
   return null
+}
+
+function asPositiveInteger(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : fallback
 }
 
 function clampText(value: string | null, max: number): string | null {
@@ -148,11 +206,202 @@ export function normalizeItem(
     closeNote: clampText(asText(raw.closeNote), 1000),
     chatTitle: clampText(asText(raw.chat?.title), 300),
     linkCount: Array.isArray(raw.links) ? raw.links.length : 0,
+    version: asPositiveInteger(raw.version, 0),
+    chatId: asText(raw.chat?.id),
     updatedAt,
     createdAt: asTime(raw.createdAt),
     closedAt: asTime(raw.closedAt),
     lastActivityAt: asTime(raw.lastActivityAt)
   }
+}
+
+
+function normalizeLink(raw: RawLink): BoardLink | null {
+  if (!raw || typeof raw !== 'object') return null
+  const kind = asText(raw.kind) ?? 'link'
+  const ref = asText(raw.ref)
+  const title =
+    asText(raw.title) ??
+    asText(raw.pr?.title) ??
+    asText(raw.issue?.title) ??
+    asText(raw.name)
+  let state = asText(raw.state) ?? asText(raw.pr?.state) ?? asText(raw.issue?.state)
+  if (state === null && kind === 'automation' && typeof raw.active === 'boolean') {
+    state = raw.active ? 'active' : 'inactive'
+  }
+  return { kind, ref, title, state }
+}
+
+function normalizeLinks(value: unknown): BoardLink[] {
+  if (!Array.isArray(value)) return []
+  const links: BoardLink[] = []
+  for (const entry of value) {
+    const link = normalizeLink(entry as RawLink)
+    if (link) links.push(link)
+  }
+  return links
+}
+
+function normalizeAsk(raw: unknown): BoardQuestionDecision[] {
+  if (!raw || typeof raw !== 'object') return []
+  const ask = raw as RawAsk
+  if (!Array.isArray(ask.questions)) return []
+  const decisions: BoardQuestionDecision[] = []
+  for (const entry of ask.questions as RawAskQuestion[]) {
+    if (!entry || typeof entry !== 'object') continue
+    const prompt = asText(entry.prompt)
+    if (!prompt) continue
+    const options: BoardQuestionOption[] = []
+    if (Array.isArray(entry.options)) {
+      for (const option of entry.options as RawAskOption[]) {
+        if (!option || typeof option !== 'object') continue
+        const label = asText(option.label)
+        if (!label) continue
+        options.push({ label, detail: asText(option.detail), recommended: false })
+      }
+    }
+    const recommended =
+      typeof entry.recommended === 'number' && Number.isInteger(entry.recommended)
+        ? entry.recommended
+        : -1
+    options.forEach((option, index) => {
+      option.recommended = index === recommended
+    })
+    decisions.push({ prompt, options, multi: entry.multi === true })
+  }
+  return decisions
+}
+
+function normalizeQuestion(rawItem: RawItem, rawEvents: RawEvent[]): BoardQuestionDetail | null {
+  const question = rawItem.question
+  if (!question || typeof question !== 'object') return null
+  const record = question as { eventId?: unknown; text?: unknown }
+  const text = asText(record.text)
+  if (!text) return null
+  const eventId = asText(record.eventId)
+  let ask: RawAsk | null = null
+  if (eventId) {
+    const match = rawEvents.find((event) => asText(event.id) === eventId)
+    const dataAsk = match?.data && typeof match.data === 'object' ? match.data.ask : undefined
+    if (dataAsk && typeof dataAsk === 'object') ask = dataAsk as RawAsk
+  }
+  if (!ask) {
+    for (let index = rawEvents.length - 1; index >= 0; index -= 1) {
+      const data = rawEvents[index]?.data
+      const dataAsk = data && typeof data === 'object' ? data.ask : undefined
+      if (dataAsk && typeof dataAsk === 'object') {
+        ask = dataAsk as RawAsk
+        break
+      }
+    }
+  }
+  const context = ask ? asText(ask.context) : null
+  const decisions = ask ? normalizeAsk(ask) : []
+  return { text, context, decisions }
+}
+
+function actorOf(actor: RawEvent['actor']): { label: string; kind: string } {
+  const kind = asText(actor?.kind) ?? 'orca'
+  if (kind === 'bot') return { label: 'Bot', kind }
+  if (kind === 'owner') {
+    const name = asText(actor?.person?.name)
+    return { label: name ?? '主人', kind }
+  }
+  return { label: 'Orca', kind }
+}
+
+function eventText(kind: string, data: Record<string, unknown>): string {
+  const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
+  switch (kind) {
+    case 'made':
+      return '创建了工单'
+    case 'edited': {
+      const fields = Array.isArray(data.fields)
+        ? data.fields.filter((field): field is string => typeof field === 'string')
+        : []
+      const note = text(data.note)
+      return `编辑了 ${fields.join(', ') || '字段'}${note ? `：${note}` : ''}`
+    }
+    case 'status': {
+      const from = text(data.from)
+      const to = text(data.to)
+      const note = text(data.note)
+      return `${from || '?'} → ${to || '?'}${note ? `：${note}` : ''}`
+    }
+    case 'commented':
+      return text(data.text) || '(空评论)'
+    case 'linked': {
+      const links = Array.isArray(data.links)
+        ? data.links.filter((entry): entry is string => typeof entry === 'string')
+        : []
+      return `关联了 ${links.join(', ') || '链接'}`
+    }
+    case 'reassigned': {
+      const from = data.from && typeof data.from === 'object' ? asText((data.from as { name?: unknown }).name) : null
+      const to = data.to && typeof data.to === 'object' ? asText((data.to as { name?: unknown }).name) : null
+      const toOwner =
+        data.to && typeof data.to === 'object' && (data.to as { kind?: unknown }).kind === 'owner'
+      const note = text(data.note)
+      return `转派 ${from ?? '?'} → ${toOwner ? '主人' : to ?? '?'}${note ? `：${note}` : ''}`
+    }
+    case 'snoozed':
+      return '暂停提醒'
+    case 'unsnoozed':
+      return '恢复提醒'
+    case 'wait_ended':
+      return '等待结束'
+    default:
+      return kind
+  }
+}
+
+function normalizeEvent(raw: RawEvent): BoardEvent | null {
+  if (!raw || typeof raw !== 'object') return null
+  const id = asText(raw.id)
+  if (!id) return null
+  const kind = asText(raw.kind) ?? 'event'
+  const actor = actorOf(raw.actor)
+  const data = raw.data && typeof raw.data === 'object' ? raw.data : {}
+  return {
+    id,
+    kind,
+    actor: actor.label,
+    actorKind: actor.kind,
+    at: asTime(raw.at) ?? 0,
+    text: eventText(kind, data)
+  }
+}
+
+/** Normalizes the `orca bot item show <number> --json` result into the detail view shape. */
+export function normalizeDetail(raw: RawShow | null | undefined): BoardItemDetail {
+  const rawItem = raw?.item
+  if (!rawItem || typeof rawItem !== 'object') {
+    throw new OrcaCliError('orca_cli_bad_json', 'orca bot item show 没有返回工单数据')
+  }
+  const rawEvents = Array.isArray(raw?.events) ? (raw.events as RawEvent[]) : []
+  const item = normalizeItem(rawItem, asText(rawItem.owner?.name) ?? '未知 bot')
+  if (!item) {
+    throw new OrcaCliError('orca_cli_bad_json', 'orca bot item show 返回的工单编号无效')
+  }
+  const events: BoardEvent[] = []
+  for (const rawEvent of rawEvents) {
+    const event = normalizeEvent(rawEvent)
+    if (event) events.push(event)
+  }
+  return {
+    item,
+    links: normalizeLinks(rawItem.links),
+    question: normalizeQuestion(rawItem, rawEvents),
+    events
+  }
+}
+
+/** Normalizes an `orca bot item add/show/set` result item when present. */
+export function itemFromCommandResult(result: unknown): BoardItem | null {
+  if (!result || typeof result !== 'object') return null
+  const record = result as { item?: RawItem | null }
+  if (!record.item || typeof record.item !== 'object') return null
+  return normalizeItem(record.item, asText(record.item.owner?.name) ?? '未知 bot')
 }
 
 function messageOf(error: unknown): string {

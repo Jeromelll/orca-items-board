@@ -1,5 +1,11 @@
 // Fake demo data for tests, `plugin check` and screenshots. No real Orca items or personal data.
-import type { BoardBot, BoardItem, BoardSnapshot } from './protocol'
+import type {
+  BoardBot,
+  BoardItem,
+  BoardItemDetail,
+  BoardQuestionDetail,
+  BoardSnapshot
+} from './protocol'
 
 export const DEMO_BOTS: BoardBot[] = [
   { id: 'demo-ada', name: 'Ada', agent: 'pi', paused: false },
@@ -29,6 +35,8 @@ export function demoSnapshot(now: number = Date.now()): BoardSnapshot {
       closeNote: null,
       chatTitle: '供应商报价核对',
       linkCount: 2,
+      version: 3,
+      chatId: 'demo-chat-ada-home',
       updatedAt: now - 3 * minute,
       createdAt: now - 2 * day,
       closedAt: null,
@@ -51,6 +59,8 @@ export function demoSnapshot(now: number = Date.now()): BoardSnapshot {
       closeNote: null,
       chatTitle: '季度纪要',
       linkCount: 1,
+      version: 5,
+      chatId: 'demo-chat-ada-home',
       updatedAt: now - 8 * minute,
       createdAt: now - 3 * day,
       closedAt: null,
@@ -73,6 +83,8 @@ export function demoSnapshot(now: number = Date.now()): BoardSnapshot {
       closeNote: null,
       chatTitle: '渠道库存',
       linkCount: 0,
+      version: 2,
+      chatId: 'demo-chat-ada-home',
       updatedAt: now - 26 * hour,
       createdAt: now - 5 * day,
       closedAt: null,
@@ -95,6 +107,8 @@ export function demoSnapshot(now: number = Date.now()): BoardSnapshot {
       closeNote: null,
       chatTitle: '新市场评估',
       linkCount: 0,
+      version: 1,
+      chatId: 'demo-chat-ada-home',
       updatedAt: now - 4 * hour,
       createdAt: now - 6 * day,
       closedAt: null,
@@ -117,6 +131,8 @@ export function demoSnapshot(now: number = Date.now()): BoardSnapshot {
       closeNote: null,
       chatTitle: '定价跟踪',
       linkCount: 1,
+      version: 4,
+      chatId: 'demo-chat-bolt-home',
       updatedAt: now - 25 * minute,
       createdAt: now - 1 * day,
       closedAt: null,
@@ -139,6 +155,8 @@ export function demoSnapshot(now: number = Date.now()): BoardSnapshot {
       closeNote: null,
       chatTitle: '定价跟踪',
       linkCount: 0,
+      version: 1,
+      chatId: 'demo-chat-bolt-home',
       updatedAt: now - 2 * day,
       createdAt: now - 2 * day,
       closedAt: null,
@@ -161,6 +179,8 @@ export function demoSnapshot(now: number = Date.now()): BoardSnapshot {
       closeNote: null,
       chatTitle: '发布排期',
       linkCount: 0,
+      version: 2,
+      chatId: 'demo-chat-cinder-home',
       updatedAt: now - 5 * hour,
       createdAt: now - 4 * day,
       closedAt: null,
@@ -183,6 +203,8 @@ export function demoSnapshot(now: number = Date.now()): BoardSnapshot {
       closeNote: null,
       chatTitle: '会议记录',
       linkCount: 1,
+      version: 6,
+      chatId: 'demo-chat-cinder-home',
       updatedAt: now - 3 * day,
       createdAt: now - 9 * day,
       closedAt: now - 3 * day,
@@ -205,6 +227,8 @@ export function demoSnapshot(now: number = Date.now()): BoardSnapshot {
       closeNote: '方向调整，已决定不做。',
       chatTitle: '首页改版',
       linkCount: 0,
+      version: 4,
+      chatId: 'demo-chat-cinder-home',
       updatedAt: now - 12 * day,
       createdAt: now - 20 * day,
       closedAt: now - 12 * day,
@@ -220,5 +244,88 @@ export function demoSnapshot(now: number = Date.now()): BoardSnapshot {
     pages: 4,
     partialErrors: [],
     warnings: []
+  }
+}
+
+const DEMO_QUESTION: BoardQuestionDetail = {
+  text: '运费条款按 A 版还是 B 版走？你圈一下我就回信。',
+  context: '报价单里有两版运费条款，需要圈定一版再回复供应商。A 版单价低但账期短，B 版单价高 2% 但可月结。',
+  decisions: [
+    {
+      prompt: '运费条款按 A 版还是 B 版走？',
+      options: [
+        { label: 'A 版：单价低、账期短', detail: '每票便宜 3%，发货后 7 天内付清', recommended: false },
+        { label: 'B 版：单价高 2%、月结', detail: '现金流更稳，适合本季度集中发货', recommended: true }
+      ],
+      multi: false
+    }
+  ]
+}
+
+/** Demo detail for a demo item number, with links, question decisions and activity events. */
+export function demoDetail(number: number, now: number = Date.now()): BoardItemDetail {
+  const snapshot = demoSnapshot(now)
+  const item = snapshot.items.find((entry) => entry.number === number) ?? snapshot.items[0]
+  const minute = 60_000
+  const hour = 60 * minute
+  const links = item.linkCount > 0
+    ? [
+        {
+          kind: 'url',
+          ref: `https://example.com/items/${item.number}`,
+          title: `${item.title} 参考资料`,
+          state: 'open'
+        },
+        ...(item.linkCount > 1
+          ? [{ kind: 'file', ref: '报价单_v2.xlsx', title: null, state: null }]
+          : [])
+      ]
+    : []
+  return {
+    item,
+    links,
+    question: item.status === 'needs_you' ? DEMO_QUESTION : null,
+    events: [
+      {
+        id: 'e101',
+        kind: 'made',
+        actor: 'Bot',
+        actorKind: 'bot',
+        at: item.createdAt ?? now - hour,
+        text: '创建了工单'
+      },
+      {
+        id: 'e102',
+        kind: 'linked',
+        actor: 'Bot',
+        actorKind: 'bot',
+        at: (item.createdAt ?? now - hour) + 5 * minute,
+        text: '关联了 dispatch:ctx_demo'
+      },
+      {
+        id: 'e103',
+        kind: 'status',
+        actor: 'Bot',
+        actorKind: 'bot',
+        at: now - 2 * hour,
+        text: 'planned → in_progress'
+      },
+      {
+        id: 'e104',
+        kind: 'commented',
+        actor: 'Bot',
+        actorKind: 'bot',
+        at: now - 30 * minute,
+        text: '已经核对完两版运费条款，等你确认走哪一版。'
+      },
+      {
+        id: 'e105',
+        kind: 'status',
+        actor: '主人',
+        actorKind: 'owner',
+        at: now - 5 * minute,
+        text: `${item.status === 'needs_you' ? 'in_progress → needs_you' : 'in_progress → ' + item.status}`
+      }
+    ]
   }
 }

@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "bot-items-board",
   "name": "Orca Items Board",
-  "version": "1.0.0",
-  "description": "跨 bot 聚合 Orca Items 的只读看板：按状态分列、按 bot 筛选、全文搜索与自动刷新。",
+  "version": "1.1.0",
+  "description": "跨 bot 聚合 Orca Items 的交互看板：按状态分列、筛选搜索，点开卡片即可评论、改状态、编辑、转派和新建工单。",
   "author": {
     "name": "Jerome Wang",
     "url": "https://github.com/Jeromelll"
@@ -21,7 +21,7 @@
       {
         "id": "items-board",
         "title": "工单看板",
-        "icon": "blocks",
+        "icon": "flag",
         "entry": "src/panel.tsx",
         "ui": "components"
       }

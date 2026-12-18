@@ -1,6 +1,6 @@
 # Orca Items Board（跨 Bot 工单看板）
 
-一个 Orca 桌面端侧边栏插件：把本机所有 Orca Bot 的 Items（工单）聚合成一块只读看板，不用再逐个 bot 点进去看。
+一个 Orca 桌面端侧边栏插件：把本机所有 Orca Bot 的 Items（工单）聚合成一块看板，并按工单所属 bot 的会话身份直接操作——评论、改状态、编辑字段、转派、新建工单，不用再逐个 bot 点进去。
 
 ![工单看板截图（假数据演示）](docs/screenshots/board.png)
 
@@ -14,25 +14,28 @@
 orca bot item list --bot '<bot 名>' --all --limit 100 --json
 ```
 
-按返回的 `nextCursor` 翻页，最后合并成一份快照。整个链路只读，不写 item、不改状态、不发网络请求。
+按返回的 `nextCursor` 翻页，最后合并成一份快照。点开任意卡片后，插件再用 `orca bot item show <编号> --json` 读取完整详情与最近动态。
 
 ## 特性
 
-- **按状态分列**：`Needs you` / `In progress` / `Waiting` / `Planned`。`Done` 与 `Canceled` 归入第五列 `Closed`，默认折叠，可在面板顶部用「显示已关闭列」开关打开，不会一打开就淹没在已完成工单里。
-- **卡片信息**：item 编号（`#147`）、标题、所属 bot、最近更新时间（相对时间）。`Waiting` 卡片显示 `wait` 文本，`Needs you` 卡片显示 `question` 文本。
-- **顶部工具**：
-  - 按 bot 筛选（下拉单选，带每个 bot 的工单数）；
-  - 全文搜索（编号、标题、bot 名、描述、完成标准、等待内容、提问、关闭说明等字段，空格分词为 AND）；
-  - 手动刷新按钮；
-  - 总数、各状态列计数、最后刷新时间。
+- **按状态分列**：`Needs you` / `In progress` / `Waiting` / `Planned`。`Done` 与 `Canceled` 归入第五列 `Closed`，默认折叠，可在面板顶部用「显示已关闭列」开关打开。
+- **卡片信息**：item 编号（`#147`）、标题、所属 bot、最近更新时间、等待内容 / 需要你提问。点击卡片进入详情面板。
+- **顶部工具**：按 bot 筛选（下拉单选，带每个 bot 的工单数）；全文搜索（编号、标题、bot 名、描述、完成标准、等待内容、提问、关闭说明等字段，空格分词为 AND）；「新建工单」；手动刷新按钮；总数、各状态列计数、最后刷新时间。
+- **详情面板**：完整标题、bot、状态、负责人、所属会话、描述、完成标准、等待说明、需要你上下文/问题/选项、关闭说明、链接（kind / 标题 / 状态）和最近动态（创建、状态变化、评论、链接、转派等）。支持返回看板与刷新详情，错误就地显示。
+- **操作**：
+  - **评论**：任意状态（含已关闭）都可发表评论。
+  - **改状态**（仅进行中的工单）：计划中 `planned`、进行中 `in_progress`、等待 `waiting`（必填一行 ≤200 字的等待说明）、需要你 `needs_you`（必填上下文，可选一行以 `?` 结尾且 <140 字的问题）、完成 `done`、取消 `canceled`（必填取消原因）。
+  - **编辑字段**（仅进行中的工单）：标题（≤200 字）、描述、完成标准。
+  - **转派**（仅进行中的工单）：转派给主人（不唤醒 bot）或另一个 bot（会唤醒它）。
+  - **新建工单**：选择目标 bot，填写标题（必填）、描述、完成标准与初始状态（`planned` / `in_progress`），以该 bot 的会话身份创建。
+  - 所有状态/字段/转派写入都携带 `--expected-version`，并发修改会失败并提示 CLI 错误后刷新最新数据；不会自动添加 `--force`，Orca 因关联中的开放工作拒绝关闭时会原样显示 CLI 错误。操作进行中禁用按钮；成功后强制刷新快照与详情并清空草稿；失败显示错误码与消息，不做乐观假更新。
 - **自动刷新**：每 45 秒刷新一次；只在面板可见时触发；同一时刻只允许一个刷新任务（worker 侧合并并发请求），不会把 CLI 刷爆。
-- **只读**：不提供修改 title / status / comment 的入口。
-- **主题跟随 Orca**：面板全部使用 Orca 原生组件（`Box`、`Row`、`Stack`、`Card` 风格容器、`Badge`、`Callout`、`RelativeTime` 等），颜色继承 Orca 主题（`--orca-*` 变量），亮/暗主题自动适配。
 - **明确的失败反馈**：找不到 `orca` 命令、CLI 超时、单个 bot 读取失败都会在面板中显示错误或警告，不会空白；部分 bot 失败时仍展示其余 bot 的工单。
+- **主题跟随 Orca**：面板全部使用 Orca 原生组件（`Box`、`Row`、`Stack`、`List`/`ListItem`、`Badge`、`Callout`、`Textarea`、`RelativeTime` 等），颜色继承 Orca 主题，亮/暗主题自动适配。
 
 ## 要求
 
-- Orca 桌面端 `>= 1.4.248`（使用了 `Box`、`RelativeTime` 等组件；开发与实测版本为 1.4.312，macOS）。
+- Orca 桌面端 `>= 1.4.248`（使用了 `Box`、`Textarea`、`RelativeTime` 等组件；开发与实测版本为 1.4.312，macOS）。
 - 本机可调用 `orca` CLI，且当前 Orca 里已有通过 `orca bot list` 能列出的 bot。
 - 平台：在 macOS 上实测；Linux / Windows 未实测。
 
@@ -50,9 +53,13 @@ orca plugin install Jeromelll/orca-items-board --json
 orca plugin install Jeromelll/orca-items-board --approve <fingerprint> --json
 ```
 
-安装后的 plugin key 为 `jeromelll.bot-items-board`。也可以指定版本标签，例如 `Jeromelll/orca-items-board@v1.0.0`。
+安装后的 plugin key 为 `jeromelll.bot-items-board`。也可以指定版本标签，例如 `Jeromelll/orca-items-board@v1.1.0`。
 
-插件声明为 `trusted-worker`（Node worker + TSX 组件面板），不申请额外 host capability（`capabilities: []`），批准时只会授予「在 Orca 主机上以当前用户运行独立 Node 进程」和「添加工单看板面板」。
+更新已安装版本：
+
+```sh
+orca plugin update jeromelll.bot-items-board --json
+```
 
 ### 从本地目录安装或开发
 
@@ -75,7 +82,7 @@ orca plugin dev watch . --check --shot ./shots --json   # 需要时按返回的 
 
 ## 使用
 
-安装并启用后，在 Orca 右侧边栏的活动栏（插件面板入口）点击「工单看板」即可打开。也可以用命令：
+安装并启用后，在 Orca 右侧边栏的活动栏（插件面板入口）点击「工单看板」即可打开。面板图标为 `flag`，不与 Orca 自带的「插件」图标（`blocks`）重复。也可以用命令：
 
 ```sh
 orca plugin open jeromelll.bot-items-board --panel items-board
@@ -91,29 +98,51 @@ orca plugin open local.bot-items-board --panel items-board
 
 ### 操作说明
 
-1. 顶部状态徽章显示当前筛选结果下各状态数量（`Needs you`、`In progress`、`Waiting`、`Planned`、`Closed`），下方显示总数、最后刷新时间和「左右滑动看各列」提示。
+1. 顶部状态徽章显示当前筛选结果下各状态数量（`Needs you`、`In progress`、`Waiting`、`Planned`、`Closed`），下方显示总数、最后刷新时间和提示。
 2. 搜索框输入关键词即时过滤（空格分词、AND 匹配）；清空即恢复。
 3. bot 下拉框选择某个 bot 只看它的工单；选回「全部 bot」恢复。
-4. 开关「显示已关闭列」决定是否显示第五列 `Closed`（偏好会持久化，记在本机插件存储里）。
-5. 右上角「刷新」手动强制刷新（绕过 worker 的 15 秒短期缓存）。
-6. 看板列较宽（256px），窄侧边栏中可左右滑动查看全部列；把右侧边栏拖宽可同时看到更多列。每列最多显示 60 张卡片，超出会提示用搜索或 bot 筛选缩小范围。
+4. 开关「显示已关闭列」决定是否显示第五列 `Closed`（偏好会持久化）。
+5. 右上角「新建工单」展开表单，选择目标 bot 并填写标题等字段后创建。
+6. 点击任意卡片打开详情面板：查看完整字段、链接、问题和最近动态；下方可评论、改状态、编辑字段、转派。已关闭的工单只能评论。
+7. 「刷新」手动强制刷新快照（绕过 worker 的 15 秒短期缓存）；详情面板的「刷新详情」重新读取当前工单。
+8. 看板列较宽（256px），窄侧边栏中可左右滑动查看全部列；每列最多显示 60 张卡片，超出会提示用搜索或 bot 筛选缩小范围。
+
+## 写操作怎么工作
+
+插件的 worker 是 Orca `trusted-worker`，但没有访问 bot item 的 host API，因此所有读写都走本机 `orca` CLI（`execFile` + argv 数组，不经过 shell）：
+
+- 读快照：`orca bot list --json`、`orca bot item list --bot <name> --all --limit 100 --json`、`orca bot item show <number> --json`。
+- 写操作：`orca bot item comment / set / reassign / add`。Orca 要求 item 写入必须来自所属 bot 自己的 chat，因此每次写调用会给子进程注入 `ORCA_AGENT_SESSION_ID=<该工单所属 chat.id>`，并删除 `ORCA_AGENT_SESSION_SPAWN_TOKEN`、`ORCA_AGENT_SESSION_TOOL_TOKEN`、`ORCA_ENVIRONMENT`、`ORCA_PAIRING_CODE`、`ORCA_REMOTE_PAIRING`，以该 bot 会话身份通过 Orca 的写入校验。
+- 已有工单的 `chatId` 来自快照或 `bot item show` 的 `item.chat.id`；缺失时直接报错，不尝试写入。
+- 新建工单先通过 `orca bot chats --bot <name> --json` 取一个可用会话（优先 Home chat，否则最近活跃的未关闭 chat，短暂缓存），再用该会话身份执行 `orca bot item add`；没有可用会话时给出可读错误。
+- 任何一次成功写入都会清空 worker 的 15 秒快照缓存，面板随后强制刷新快照与详情。
+- 写操作全部通过 CLI 参数传递，不拼接 shell 命令；不直接读写 Orca 的 sqlite 或内部状态文件。
+
+## 安全与授权说明
+
+- 插件声明 `execution: "trusted-worker"`、`capabilities: []`：不申请额外 host capability，不读取/修改本机其他文件，只调用本机 `orca` CLI；批准时授予的是「在 Orca 主机上以当前用户运行独立 Node 进程」和「添加一个面板」。
+- 所有写操作都是操作者在本机 Orca 面板里点击触发的，没有后台自动写、定时写或对外网络请求。
+- 写操作只作用于当前 Orca 里该 bot 可见的工单；转派给其他 bot 会在 Orca 中唤醒该 bot，界面会显示提醒。
+- 不自动加 `--force`；遇到版本冲突、关联开放工作、权限不足或 CLI 拒绝时，原样把错误码与消息显示给操作者。
+- 不创建、不安装、不修改其他插件或 Orca 应用本身。
 
 ## 数据来源与口径
 
 - **bot 列表**：`orca bot list --json` 的 `result.bots[]`（名称、id、agent、paused）。
 - **工单列表**：对每个 bot 调用 `orca bot item list --bot <name> --all --limit 100 --json`；若结果带 `nextCursor`，继续带 `--cursor <c>` 取下一页。
-- **状态映射**：`needs_you` / `in_progress` / `waiting` / `planned` 对应前四列；`done` 和 `canceled` 归入 `Closed`；其他未知状态暂归入 `Planned`。`Closed` 卡片带 `Done` / `Canceled` 徽章。
-- **Waiting 内容**：取 `item.wait` 的文本。实际 CLI JSON 形如 `{ "text": "...", "at": 1797567184041 }`；同时兼容 `note` / `message` / `reason` 字段及纯字符串。
-- **Needs you 内容**：取 `item.question` 的 `text` 或 `gist`。
+- **工单详情**：`orca bot item show <number> --json` 的 `result.item` 与 `result.events`。快照与详情都保留 `version` 与 `chat.id` 用于写入。
+- **状态映射**：`needs_you` / `in_progress` / `waiting` / `planned` 对应前四列；`done` 和 `canceled` 归入 `Closed`；其他未知状态暂归入 `Planned`。CLI 写入状态参数分别为 `--status planned|in-progress|waiting|needs-you|done|canceled`。
+- **Waiting 内容**：取 `item.wait` 的文本；兼容 `note` / `message` / `reason` 字段及纯字符串。
+- **Needs you 内容**：取 `item.question` 的文本；详情还会从对应事件或最近带 `ask` 的事件里还原上下文、问题和选项。
 - **时间**：卡片相对时间使用 `item.updatedAt`；顶层「更新于 HH:mm」使用本次快照的 `fetchedAt`。
 
 ### 并发与限额
 
-- bot 并发上限：8（`src/board.ts` 的 `BOTS_CONCURRENCY`），避免一次性对全部 bot 拉起进程。
+- bot 并发上限：8（`src/board.ts` 的 `BOTS_CONCURRENCY`）。
 - 每个 bot 最多翻 20 页（每页最多 100 条）。
 - 单次快照总条目上限 1000，按 `updatedAt` 保留最新的 1000 条，并在面板显示「数据不完整」提示。
 - 单次 CLI 调用超时 20 秒；一次汇总总预算 75 秒；面板请求超时 90 秒。
-- 连续收到多个 `items.snapshot` 请求时，in-flight 请求会被复用；成功后缓存 15 秒（手动刷新 `force: true` 会绕过缓存）。
+- 连续收到多个 `items.snapshot` 请求时，in-flight 请求会被复用；成功后缓存 15 秒（手动刷新 `force: true` 会绕过缓存）；写操作成功后缓存失效。
 
 ### `orca` 可执行文件解析顺序
 
@@ -130,10 +159,10 @@ worker 通过 `child_process.execFile` 调用 CLI（不经过 shell，参数按 
 
 ## 已知限制
 
-- 只读看板：不能打开 item 详情页、改状态、加评论或附件；需要操作请回到对应 bot 的 chat。
-- 依赖 `orca bot list --json` 与 `orca bot item list ... --json` 的输出结构（按 Orca 1.4.312 的字段实现）；若未来 CLI 字段改名或改为流式输出，需要相应更新。
-- bot 筛选是单选下拉，不是多选。
-- 自动刷新间隔固定 45 秒，不可在界面里配置；面板不可见时不刷新。
+- 通过 `ORCA_AGENT_SESSION_ID` 以 bot 会话身份调用 CLI 的写路径依赖当前 Orca CLI（1.4.312 实测通过）；若未来 Orca 改动写入校验方式，需要相应更新。
+- 依赖 `orca bot list --json`、`orca bot item list/show --json` 的输出结构（按 Orca 1.4.312 的字段实现）；若未来 CLI 字段改名或改为流式输出，需要相应更新。
+- 已关闭工单只能评论，不提供重开与字段编辑；附件上传、快回答问题按钮、链接增删不在本版本范围。
+- bot 筛选是单选下拉，不是多选；自动刷新间隔固定 45 秒，不可在界面里配置。
 - 每列最多渲染 60 张卡片；条目很多时靠搜索、bot 筛选或打开/关闭 Closed 列来缩小范围。
 - 组件面板不能写自定义 CSS，视觉由 Orca 原生组件与主题变量决定；未在 Orca 浏览器客户端或 `orca serve`（无窗口）上测试。
 - 未提交 Orca 官方/社区 catalog；安装来源仅为 GitHub 仓库或本地目录。
@@ -143,14 +172,14 @@ worker 通过 `child_process.execFile` 调用 CLI（不经过 shell，参数按 
 ```
 src/
   protocol.ts       面板 <-> worker 请求/响应类型（PluginRequests 声明合并）
-  orca-cli.ts       orca CLI 定位、execFile 封装、JSON envelope 与错误归类
-  board.ts          跨 bot 枚举、分页、并发池、限流与字段归一化
+  orca-cli.ts       orca CLI 定位、execFile 封装、环境变量覆盖/会话身份、JSON envelope 与错误归类
+  board.ts          跨 bot 枚举、分页、并发池、限流、字段归一化与详情归一化
   board-view.ts     状态映射、筛选、分列排序（纯函数）
-  worker.ts         trusted-worker 入口：items.snapshot handler、缓存、合并 in-flight
-  panel.tsx         组件面板（侧边栏看板）
+  worker.ts         trusted-worker 入口：snapshot/detail 与写操作 handler、缓存与失效
+  panel.tsx         组件面板（看板 + 详情操作）
   mock.ts           假数据（测试 / check / 截图用）
   *.test.ts(x)      单元测试与面板测试（orca/testing）
-  panel.check.ts    plugin check 场景：populated / empty / closedShown / dark / partial / error
+  panel.check.ts    plugin check 场景：populated / empty / closedShown / detail / detailError / dark / partial / error
 docs/screenshots/   假数据渲染截图
 ```
 

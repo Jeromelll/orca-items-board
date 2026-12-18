@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import {
+  botChatEnv,
   createRunOrca,
   orcaBinaryCandidates,
   OrcaCliError,
@@ -142,4 +143,44 @@ test('createRunOrca turns spawn, timeout and CLI errors into typed codes', async
       error.message === 'permission denied'
     )
   })
+})
+
+
+test('passes per-call env overrides over process env and deletes bot-write session tokens', async () => {
+  const { exec, calls } = fakeExec((_file, _args, _options, callback) => {
+    callback(null, '{"ok":true}\n', '')
+  })
+  const baseEnv = {
+    PATH: '/bin',
+    ORCA_AGENT_SESSION_ID: 'outer-chat',
+    ORCA_AGENT_SESSION_SPAWN_TOKEN: 'spawn-token',
+    ORCA_AGENT_SESSION_TOOL_TOKEN: 'tool-token',
+    ORCA_ENVIRONMENT: 'server-a',
+    ORCA_PAIRING_CODE: 'orca://pair?x',
+    ORCA_REMOTE_PAIRING: 'pair',
+    KEEP_ME: 'yes'
+  }
+  const run = createRunOrca({
+    resolveBinary: () => '/fake/orca',
+    exec,
+    env: baseEnv
+  })
+  await run(['bot', 'item', 'comment', '1', '--text', 'hi', '--json'], {
+    env: botChatEnv('bot-chat')
+  })
+  const env = calls[0].options.env
+  assert.ok(env)
+  assert.equal(env.PATH, '/bin')
+  assert.equal(env.KEEP_ME, 'yes')
+  assert.equal(env.ORCA_AGENT_SESSION_ID, 'bot-chat')
+  assert.equal(env.ORCA_AGENT_SESSION_SPAWN_TOKEN, undefined)
+  assert.equal(env.ORCA_AGENT_SESSION_TOOL_TOKEN, undefined)
+  assert.equal(env.ORCA_ENVIRONMENT, undefined)
+  assert.equal(env.ORCA_PAIRING_CODE, undefined)
+  assert.equal(env.ORCA_REMOTE_PAIRING, undefined)
+  assert.equal('ORCA_AGENT_SESSION_SPAWN_TOKEN' in env, false)
+
+  await run(['bot', 'list', '--json'])
+  assert.equal(calls[1].options.env?.ORCA_AGENT_SESSION_ID, 'outer-chat')
+  assert.equal(calls[1].options.env?.ORCA_AGENT_SESSION_SPAWN_TOKEN, 'spawn-token')
 })

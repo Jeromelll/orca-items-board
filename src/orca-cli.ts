@@ -7,6 +7,8 @@ import { delimiter, join } from 'node:path'
 
 export interface RunOptions {
   timeoutMs?: number
+  /** Per-call environment overrides, merged over the base env. `undefined` removes a key. */
+  env?: NodeJS.ProcessEnv
 }
 
 /** Runs `orca <args>` and resolves with stdout, or rejects with OrcaCliError. */
@@ -37,6 +39,7 @@ export interface ExecOptions {
   maxBuffer: number
   encoding: 'utf8'
   windowsHide: boolean
+  env?: NodeJS.ProcessEnv
 }
 
 export type ExecLike = (file: string, args: string[], options: ExecOptions, callback: ExecCallback) => void
@@ -52,6 +55,28 @@ export interface OrcaCliOptions {
 
 const DEFAULT_TIMEOUT_MS = 20_000
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
+
+/** Env overrides that make an `orca` CLI write run as one bot chat. */
+export function botChatEnv(chatId: string): NodeJS.ProcessEnv {
+  return {
+    ORCA_AGENT_SESSION_ID: chatId,
+    ORCA_AGENT_SESSION_SPAWN_TOKEN: undefined,
+    ORCA_AGENT_SESSION_TOOL_TOKEN: undefined,
+    ORCA_ENVIRONMENT: undefined,
+    ORCA_PAIRING_CODE: undefined,
+    ORCA_REMOTE_PAIRING: undefined
+  }
+}
+
+function mergeEnv(base: NodeJS.ProcessEnv, overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (!overrides) return base
+  const merged: NodeJS.ProcessEnv = { ...base }
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) delete merged[key]
+    else merged[key] = value
+  }
+  return merged
+}
 
 function isExecutable(path: string): boolean {
   try {
@@ -169,6 +194,7 @@ export function createRunOrca(options: OrcaCliOptions = {}): RunOrca {
         return
       }
       const timeout = runOptions?.timeoutMs ?? defaultTimeout
+      const callEnv = mergeEnv(env, runOptions?.env)
       exec(
         file,
         args,
@@ -177,7 +203,8 @@ export function createRunOrca(options: OrcaCliOptions = {}): RunOrca {
           killSignal: 'SIGKILL',
           maxBuffer: MAX_OUTPUT_BYTES,
           encoding: 'utf8',
-          windowsHide: true
+          windowsHide: true,
+          env: callEnv
         },
         (error, stdout, stderr) => {
           const out = typeof stdout === 'string' ? stdout : String(stdout ?? '')
