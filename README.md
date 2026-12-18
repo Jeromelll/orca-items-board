@@ -50,7 +50,7 @@ orca plugin install Jeromelll/orca-items-board --json
 orca plugin install Jeromelll/orca-items-board --approve <fingerprint> --json
 ```
 
-安装后的 plugin key 为 `jeromelll.orca-items-board`。也可以指定版本标签，例如 `Jeromelll/orca-items-board@v1.0.0`。
+安装后的 plugin key 为 `jeromelll.bot-items-board`。也可以指定版本标签，例如 `Jeromelll/orca-items-board@v1.0.0`。
 
 插件声明为 `trusted-worker`（Node worker + TSX 组件面板），不申请额外 host capability（`capabilities: []`），批准时只会授予「在 Orca 主机上以当前用户运行独立 Node 进程」和「添加工单看板面板」。
 
@@ -58,7 +58,7 @@ orca plugin install Jeromelll/orca-items-board --approve <fingerprint> --json
 
 ```sh
 git clone https://github.com/Jeromelll/orca-items-board.git
-orca plugin install ./orca-items-board --json    # 本地目录安装，key 为 local.orca-items-board
+orca plugin install ./orca-items-board --json    # 本地目录安装，key 为 local.bot-items-board
 ```
 
 对已 clone 的目录直接开发调试：
@@ -78,13 +78,13 @@ orca plugin dev watch . --check --shot ./shots --json   # 需要时按返回的 
 安装并启用后，在 Orca 右侧边栏的活动栏（插件面板入口）点击「工单看板」即可打开。也可以用命令：
 
 ```sh
-orca plugin open jeromelll.orca-items-board --panel items-board
+orca plugin open jeromelll.bot-items-board --panel items-board
 ```
 
-本地目录安装或开发目录的 key 是 `local.orca-items-board`：
+本地目录安装或开发目录的 key 是 `local.bot-items-board`：
 
 ```sh
-orca plugin open local.orca-items-board --panel items-board
+orca plugin open local.bot-items-board --panel items-board
 ```
 
 面板 id 为 `items-board`。

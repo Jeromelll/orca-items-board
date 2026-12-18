@@ -1,6 +1,6 @@
 {
   "manifestVersion": 2,
-  "id": "orca-items-board",
+  "id": "bot-items-board",
   "name": "Orca Items Board",
   "version": "1.0.0",
   "description": "跨 bot 聚合 Orca Items 的只读看板：按状态分列、按 bot 筛选、全文搜索与自动刷新。",
