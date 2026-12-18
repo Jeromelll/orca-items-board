@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "bot-items-board",
   "name": "Orca Items Board",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "跨 bot 聚合 Orca Items 的交互看板：按状态分列、筛选搜索，点开卡片即可评论、改状态、编辑、转派和新建工单。",
   "author": {
     "name": "Jerome Wang",
@@ -27,5 +27,9 @@
       }
     ]
   },
-  "capabilities": []
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    }
+  ]
 }

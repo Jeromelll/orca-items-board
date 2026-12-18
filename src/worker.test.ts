@@ -1,34 +1,74 @@
+import type { JsonValue } from 'orca/host'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { createWorker } from './worker'
+import { createWorker, SNAPSHOT_STORAGE_KEY } from './worker'
 import type { RunOrca } from './orca-cli'
+import type { BoardBot, BoardSnapshot } from './protocol'
+
+const ADA: BoardBot = { id: 'b1', name: 'Ada', agent: 'pi', paused: false }
 
 const BOT_LIST = JSON.stringify({
   ok: true,
   result: { bots: [{ id: 'b1', name: 'Ada', agent: 'pi', paused: false }] }
 })
 
-const ITEM_PAGE = JSON.stringify({
-  ok: true,
-  result: {
-    botName: 'Ada',
+function demoItem(title = 'Demo item') {
+  return {
+    uid: 'u1',
+    number: 1,
+    title,
+    status: 'waiting',
+    wait: { text: '等回复', at: 5 },
+    updatedAt: 5
+  }
+}
+
+function envelope(result: unknown): string {
+  return JSON.stringify({ ok: true, result })
+}
+
+function storedSnapshot(title: string): BoardSnapshot {
+  return {
     items: [
       {
+        key: 'Ada:u1',
         uid: 'u1',
         number: 1,
-        title: 'Demo item',
+        title,
         status: 'waiting',
-        wait: { text: '等回复', at: 5 },
-        updatedAt: 5
+        botName: 'Ada',
+        ownerName: 'Ada',
+        assigneeName: 'Ada',
+        description: null,
+        doneMeans: null,
+        waitText: '等回复',
+        waitAt: 5,
+        questionText: null,
+        closeNote: null,
+        chatTitle: null,
+        linkCount: 0,
+        version: 0,
+        chatId: null,
+        updatedAt: 5,
+        createdAt: null,
+        closedAt: null,
+        lastActivityAt: null
       }
-    ]
+    ],
+    bots: [ADA],
+    fetchedAt: 500,
+    durationMs: 5,
+    pages: 1,
+    partialErrors: [],
+    warnings: []
   }
-})
+}
 
-function makeRunner() {
+function makeRunner(initialItems?: unknown[]) {
   let botListCalls = 0
   let itemCalls = 0
   let delay: Promise<void> | null = null
-  const run = async (args: string[]): Promise<string> => {
+  let items: unknown[] = initialItems ?? [demoItem()]
+  const run: RunOrca = async (args) => {
     if (args[0] === 'bot' && args[1] === 'list') {
       botListCalls += 1
       if (delay) await delay
@@ -37,7 +77,7 @@ function makeRunner() {
     if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'list') {
       itemCalls += 1
       if (delay) await delay
-      return ITEM_PAGE
+      return JSON.stringify({ ok: true, result: { botName: 'Ada', items } })
     }
     throw new Error(`unexpected args ${args.join(' ')}`)
   }
@@ -46,34 +86,53 @@ function makeRunner() {
     counts: () => ({ botListCalls, itemCalls }),
     setDelay(promise: Promise<void> | null) {
       delay = promise
+    },
+    setItems(next: unknown[]) {
+      items = next
     }
   }
 }
 
-test('caches a snapshot, bypasses it on force and notifies nothing else', async () => {
+test('serves a fresh snapshot, caches it briefly, persists it and revalidates stale cache', async () => {
   let now = 1_000
   const runner = makeRunner()
-  const factory = createWorker({ run: runner.run, now: () => now, cacheTtlMs: 10_000 })
-  const worker = await mountWorker({ default: factory }, { host: mockHost() })
+  const factory = createWorker({
+    run: runner.run,
+    now: () => now,
+    cacheTtlMs: 10_000,
+    collect: { readBots: () => [ADA] }
+  })
+  const host = mockHost()
+  const worker = await mountWorker({ default: factory }, { host })
 
   const first = await worker.request('items.snapshot', { force: false })
   assert.equal(first.items.length, 1)
   assert.equal(first.items[0].waitText, '等回复')
-  assert.equal(runner.counts().botListCalls, 1)
+  assert.equal(first.stale, undefined)
+  assert.equal(runner.counts().botListCalls, 0)
   assert.equal(runner.counts().itemCalls, 1)
+  const persisted = host.data().storage[SNAPSHOT_STORAGE_KEY] as BoardSnapshot
+  assert.ok(persisted)
+  assert.equal(persisted.items[0].title, 'Demo item')
+  assert.equal(persisted.stale, undefined)
 
   // Inside the TTL: served from the worker's memory, no CLI calls.
   await worker.request('items.snapshot', { force: false })
-  assert.equal(runner.counts().botListCalls, 1)
+  assert.equal(runner.counts().itemCalls, 1)
 
-  // Force bypasses the cache (manual refresh).
-  await worker.request('items.snapshot', { force: true })
-  assert.equal(runner.counts().botListCalls, 2)
+  // Force bypasses the cache and waits for fresh data (manual refresh).
+  const forced = await worker.request('items.snapshot', { force: true })
+  assert.equal(forced.stale, undefined)
+  assert.equal(runner.counts().itemCalls, 2)
 
-  // After the TTL expires a normal request fetches again.
+  // After the TTL: answer with the cached snapshot marked stale, refresh once in background.
   now += 11_000
-  await worker.request('items.snapshot', { force: false })
-  assert.equal(runner.counts().botListCalls, 3)
+  const stale = await worker.request('items.snapshot', { force: false })
+  assert.equal(stale.stale, true)
+  assert.equal(stale.items[0].waitText, '等回复')
+  const fresh = await worker.request('items.snapshot', { force: false, acceptStale: false })
+  assert.equal(fresh.stale, undefined)
+  assert.equal(runner.counts().itemCalls, 3)
 
   assert.deepEqual(worker.refusals, [])
   assert.deepEqual(worker.posts, [])
@@ -87,31 +146,170 @@ test('dedupes concurrent requests into one CLI run', async () => {
     release = resolve
   })
   runner.setDelay(gate)
-  const factory = createWorker({ run: runner.run, now: () => 1_000 })
+  const factory = createWorker({
+    run: runner.run,
+    now: () => 1_000,
+    collect: { readBots: () => [ADA] }
+  })
   const worker = await mountWorker({ default: factory }, { host: mockHost() })
 
   const p1 = worker.request('items.snapshot', { force: true })
   const p2 = worker.request('items.snapshot', { force: true })
+  const p3 = worker.request('items.snapshot', { force: false, acceptStale: false })
   release()
-  const [a, b] = await Promise.all([p1, p2])
-  assert.equal(runner.counts().botListCalls, 1)
+  const [a, b, c] = await Promise.all([p1, p2, p3])
+  assert.equal(runner.counts().itemCalls, 1)
+  assert.equal(runner.counts().botListCalls, 0)
   assert.deepEqual(a.items, b.items)
+  assert.deepEqual(b.items, c.items)
+  await worker.deactivate()
+})
+
+test('serves the persisted snapshot right after a worker restart, then swaps in fresh data', async () => {
+  const host = mockHost()
+  const runner1 = makeRunner()
+  const worker1 = await mountWorker(
+    {
+      default: createWorker({
+        run: runner1.run,
+        now: () => 1_000,
+        collect: { readBots: () => [ADA] }
+      })
+    },
+    { host }
+  )
+  const first = await worker1.request('items.snapshot', { force: false })
+  assert.equal(first.items[0].title, 'Demo item')
+  assert.equal(runner1.counts().itemCalls, 1)
+  assert.ok(host.data().storage[SNAPSHOT_STORAGE_KEY])
+  await worker1.deactivate()
+
+  // New worker process: storage survives, in-memory cache does not.
+  const runner2 = makeRunner()
+  runner2.setItems([demoItem('Fresh after restart')])
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  runner2.setDelay(gate)
+  const worker2 = await mountWorker(
+    {
+      default: createWorker({
+        run: runner2.run,
+        now: () => 2_000,
+        collect: { readBots: () => [ADA] }
+      })
+    },
+    { host }
+  )
+
+  // Resolves immediately with cached data even though the fresh fetch is still blocked.
+  const cached = await worker2.request('items.snapshot', { force: false })
+  assert.equal(cached.stale, true)
+  assert.equal(cached.items[0].title, 'Demo item')
+
+  // Asking to wait joins the background refresh instead of starting a second one.
+  const waiting = worker2.request('items.snapshot', { force: false, acceptStale: false })
+  release()
+  const fresh = await waiting
+  assert.equal(fresh.stale, undefined)
+  assert.equal(fresh.items[0].title, 'Fresh after restart')
+  assert.equal(runner2.counts().itemCalls, 1)
+  assert.equal(runner2.counts().botListCalls, 0)
+  assert.deepEqual(worker2.logs, [])
+
+  const stored = host.data().storage[SNAPSHOT_STORAGE_KEY] as BoardSnapshot
+  assert.equal(stored.items[0].title, 'Fresh after restart')
+  assert.equal(stored.stale, undefined)
+  await worker2.deactivate()
+})
+
+test('stale answers and waiting requests share one background refresh', async () => {
+  const host = mockHost({
+    storage: { [SNAPSHOT_STORAGE_KEY]: storedSnapshot('Cached') as unknown as JsonValue }
+  })
+  const runner = makeRunner([demoItem('Fresh')])
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  runner.setDelay(gate)
+  const worker = await mountWorker(
+    {
+      default: createWorker({
+        run: runner.run,
+        now: () => 1_000,
+        collect: { readBots: () => [ADA] }
+      })
+    },
+    { host }
+  )
+
+  const pStale1 = worker.request('items.snapshot', { force: false })
+  const pStale2 = worker.request('items.snapshot', { force: false })
+  const pWait1 = worker.request('items.snapshot', { force: false, acceptStale: false })
+  const pWait2 = worker.request('items.snapshot', { force: false, acceptStale: false })
+  const [s1, s2] = await Promise.all([pStale1, pStale2])
+  assert.equal(s1.stale, true)
+  assert.equal(s2.stale, true)
+  assert.equal(s1.items[0].title, 'Cached')
+  release()
+  const [f1, f2] = await Promise.all([pWait1, pWait2])
+  assert.equal(f1.stale, undefined)
+  assert.equal(f2.stale, undefined)
+  assert.equal(f1.items[0].title, 'Fresh')
+  assert.equal(runner.counts().itemCalls, 1)
+  await worker.deactivate()
+})
+
+test('ignores a malformed persisted snapshot and waits for a fresh one', async () => {
+  const host = mockHost({ storage: { [SNAPSHOT_STORAGE_KEY]: { bad: true } } })
+  const runner = makeRunner()
+  const worker = await mountWorker(
+    {
+      default: createWorker({
+        run: runner.run,
+        now: () => 1_000,
+        collect: { readBots: () => [ADA] }
+      })
+    },
+    { host }
+  )
+  const snapshot = await worker.request('items.snapshot', { force: false })
+  assert.equal(snapshot.stale, undefined)
+  assert.equal(snapshot.items[0].title, 'Demo item')
+  assert.equal(runner.counts().itemCalls, 1)
+  await worker.deactivate()
+})
+
+test('still returns a snapshot when persisting the cache fails', async () => {
+  const host = mockHost({
+    results: {
+      'storage.set': () => {
+        throw new Error('disk full')
+      }
+    }
+  })
+  const runner = makeRunner()
+  const worker = await mountWorker(
+    {
+      default: createWorker({
+        run: runner.run,
+        now: () => 1_000,
+        collect: { readBots: () => [ADA] }
+      })
+    },
+    { host }
+  )
+  const snapshot = await worker.request('items.snapshot', { force: false })
+  assert.equal(snapshot.items.length, 1)
+  assert.ok(worker.logs.some((line) => line.includes('写入本地缓存失败')))
   await worker.deactivate()
 })
 
 test('reports partial bot failures in the snapshot and logs them', async () => {
-  const run = async (args: string[]): Promise<string> => {
-    if (args[0] === 'bot' && args[1] === 'list') {
-      return JSON.stringify({
-        ok: true,
-        result: {
-          bots: [
-            { id: 'b1', name: 'Good', agent: 'pi', paused: false },
-            { id: 'b2', name: 'Bad', agent: 'pi', paused: false }
-          ]
-        }
-      })
-    }
+  const run: RunOrca = async (args) => {
+    if (args[0] === 'bot' && args[1] === 'list') throw new Error('bot list must not be called')
     const bot = args[args.indexOf('--bot') + 1]
     if (bot === 'Bad') throw new Error('No bot named Bad')
     return JSON.stringify({
@@ -119,7 +317,16 @@ test('reports partial bot failures in the snapshot and logs them', async () => {
       result: { botName: 'Good', items: [{ uid: 'u1', number: 1, title: 'OK', status: 'planned', updatedAt: 1 }] }
     })
   }
-  const factory = createWorker({ run, now: () => 1_000 })
+  const factory = createWorker({
+    run,
+    now: () => 1_000,
+    collect: {
+      readBots: () => [
+        { id: 'b1', name: 'Good', agent: 'pi', paused: false },
+        { id: 'b2', name: 'Bad', agent: 'pi', paused: false }
+      ]
+    }
+  })
   const worker = await mountWorker({ default: factory }, { host: mockHost() })
   const snapshot = await worker.request('items.snapshot', { force: true })
   assert.equal(snapshot.items.length, 1)
@@ -128,11 +335,32 @@ test('reports partial bot failures in the snapshot and logs them', async () => {
   await worker.deactivate()
 })
 
+test('falls back to orca bot list when the bots folder is unreadable', async () => {
+  const runner = makeRunner()
+  const factory = createWorker({
+    run: runner.run,
+    now: () => 1_000,
+    collect: { readBots: () => null }
+  })
+  const worker = await mountWorker({ default: factory }, { host: mockHost() })
+  const snapshot = await worker.request('items.snapshot', { force: true })
+  assert.equal(snapshot.items.length, 1)
+  assert.equal(runner.counts().botListCalls, 1)
+  assert.equal(runner.counts().itemCalls, 1)
+  await worker.deactivate()
+})
+
 test('propagates a total failure when the bot list cannot be read', async () => {
-  const run = async (): Promise<string> => {
+  let calls = 0
+  const run: RunOrca = async () => {
+    calls += 1
     throw new Error('orca CLI 调用超时（20 秒）')
   }
-  const factory = createWorker({ run, now: () => 1_000 })
+  const factory = createWorker({
+    run,
+    now: () => 1_000,
+    collect: { readBots: () => null }
+  })
   const worker = await mountWorker({ default: factory }, { host: mockHost() })
   let failed: unknown
   try {
@@ -150,13 +378,11 @@ test('propagates a total failure when the bot list cannot be read', async () => 
     secondFailed = true
   }
   assert.equal(secondFailed, true)
+  assert.equal(calls, 2)
+  // Nothing was persisted from a failed run.
+  assert.equal(worker.host.data().storage[SNAPSHOT_STORAGE_KEY], undefined)
   await worker.deactivate()
 })
-
-
-function envelope(result: unknown): string {
-  return JSON.stringify({ ok: true, result })
-}
 
 test('supports item detail and write handlers with bot-chat env and CLI flags', async () => {
   const calls: { args: string[]; env?: NodeJS.ProcessEnv }[] = []
@@ -394,22 +620,29 @@ test('adds an item with a cached bot chat, preferring an open home chat and repo
 
 test('invalidates the snapshot cache after a successful mutation', async () => {
   const runner = makeRunner()
-  const run: RunOrca = async (args, options) => {
+  const run: RunOrca = async (args) => {
     if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'comment') {
       return envelope({ item: { number: 1 } })
     }
     return runner.run(args)
   }
   const worker = await mountWorker(
-    { default: createWorker({ run, now: () => 1_000, cacheTtlMs: 60_000 }) },
+    {
+      default: createWorker({
+        run,
+        now: () => 1_000,
+        cacheTtlMs: 60_000,
+        collect: { readBots: () => [ADA] }
+      })
+    },
     { host: mockHost() }
   )
   await worker.request('items.snapshot', { force: false })
-  assert.equal(runner.counts().botListCalls, 1)
+  assert.equal(runner.counts().itemCalls, 1)
   await worker.request('items.snapshot', { force: false })
-  assert.equal(runner.counts().botListCalls, 1)
+  assert.equal(runner.counts().itemCalls, 1)
   await worker.request('items.comment', { number: 1, chatId: 'chat-1', text: 'update' })
-  await worker.request('items.snapshot', { force: false })
-  assert.equal(runner.counts().botListCalls, 2)
+  await worker.request('items.snapshot', { force: true })
+  assert.equal(runner.counts().itemCalls, 2)
   await worker.deactivate()
 })

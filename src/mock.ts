@@ -13,7 +13,10 @@ export const DEMO_BOTS: BoardBot[] = [
   { id: 'demo-cinder', name: 'Cinder', agent: 'pi', paused: false }
 ]
 
-export function demoSnapshot(now: number = Date.now()): BoardSnapshot {
+export function demoSnapshot(
+  now: number = Date.now(),
+  options: { stale?: boolean } = {}
+): BoardSnapshot {
   const minute = 60_000
   const hour = 60 * minute
   const day = 24 * hour
@@ -243,7 +246,8 @@ export function demoSnapshot(now: number = Date.now()): BoardSnapshot {
     durationMs: 1200,
     pages: 4,
     partialErrors: [],
-    warnings: []
+    warnings: [],
+    ...(options.stale === true ? { stale: true } : {})
   }
 }
 

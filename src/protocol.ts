@@ -95,11 +95,21 @@ export interface BoardSnapshot {
   pages: number
   partialErrors: BoardError[]
   warnings: string[]
+  /**
+   * Set by the worker when it answers with the last persisted or in-memory snapshot so the panel
+   * can paint immediately; a fresh snapshot is already loading in the background.
+   */
+  stale?: boolean
 }
 
 export interface SnapshotInput {
-  /** Bypass the worker's short in-memory cache (manual refresh). */
+  /** Bypass the worker's short in-memory cache and wait for a fresh snapshot (manual refresh). */
   force?: boolean
+  /**
+   * When true (the default), the worker may answer immediately with the cached snapshot marked
+   * `stale: true` while it refreshes in the background. Set false to wait for a fresh snapshot.
+   */
+  acceptStale?: boolean
 }
 
 export interface ItemRefInput {

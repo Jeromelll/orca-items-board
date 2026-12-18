@@ -42,7 +42,7 @@ import type {
 
 export const AUTO_REFRESH_MS = 45_000
 export const MAX_CARDS_PER_COLUMN = 60
-const REQUEST_TIMEOUT_MS = 90_000
+const REQUEST_TIMEOUT_MS = 30_000
 
 const snapshot = atom<BoardSnapshot | null>(null)
 const loading = atom(false)
@@ -132,17 +132,29 @@ function errorCode(error: unknown): string {
     : ''
 }
 
+function fetchSnapshot(force: boolean, acceptStale: boolean): Promise<BoardSnapshot> {
+  return plugin.request(
+    'items.snapshot',
+    { force, acceptStale },
+    { signal: activeSignal, timeoutMs: REQUEST_TIMEOUT_MS }
+  )
+}
+
 async function refresh(force: boolean): Promise<void> {
   if (inFlight) return
   inFlight = true
   set(loading, true)
   try {
-    const answer = await plugin.request(
-      'items.snapshot',
-      { force },
-      { signal: activeSignal, timeoutMs: REQUEST_TIMEOUT_MS }
-    )
-    set(snapshot, answer)
+    const answer = await fetchSnapshot(force, !force)
+    if (answer.stale === true) {
+      // Stale-while-revalidate: paint the persisted snapshot at once, then wait for the fresh one.
+      set(snapshot, answer)
+      set(loading, true)
+      const fresh = await fetchSnapshot(false, false)
+      set(snapshot, fresh)
+    } else {
+      set(snapshot, answer)
+    }
     set(lastError, null)
   } catch (error) {
     const code = errorCode(error)
@@ -949,7 +961,7 @@ function renderBoard(snap: BoardSnapshot | null) {
               ) : null}
               <Text muted size="xs">{`· 更新于 ${clockTime(snap.fetchedAt)}`}</Text>
               <Text muted size="xs">· 点击卡片查看并操作</Text>
-              {busy ? <Text muted size="xs">· 刷新中…</Text> : null}
+              {busy ? <Text muted size="xs">· 正在刷新…</Text> : null}
             </Row>
             <Row gap="xs" wrap>
               {ALL_COLUMNS.map((def) => (
@@ -1069,7 +1081,7 @@ function renderBoard(snap: BoardSnapshot | null) {
         <Stack gap="sm" align="center">
           <Spinner label="正在读取各 bot 的工单…" />
           <Text muted size="xs">
-            正在逐个读取每个 bot 的 Items，首次加载通常需要几秒。
+            正在并行读取每个 bot 的 Items；之后会先显示上次缓存，再在后台刷新。
           </Text>
         </Stack>
       ) : null}

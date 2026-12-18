@@ -1,6 +1,10 @@
-// Aggregates Orca Items across every bot: `orca bot list` + one paginated
+// Aggregates Orca Items across every bot: bot metadata comes from `~/.orca/bots/*/bot.json`
+// (with `orca bot list` only as a fallback), then one paginated
 // `orca bot item list --bot <name> --all --limit 100` per bot, with bounded concurrency.
-import { OrcaCliError, parseOrcaJson, type RunOrca } from './orca-cli'
+import { readdirSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { OrcaCliError, parseOrcaJson, tryParseJson, type RunOrca } from './orca-cli'
 import type {
   BoardBot,
   BoardError,
@@ -14,7 +18,8 @@ import type {
   BoardSnapshot
 } from './protocol'
 
-export const BOTS_CONCURRENCY = 8
+export const BOTS_CONCURRENCY = 16
+export const ITEM_CALL_TIMEOUT_MS = 10_000
 export const PAGE_LIMIT = 100
 export const MAX_PAGES_PER_BOT = 20
 export const MAX_ITEMS_TOTAL = 1000
@@ -110,6 +115,12 @@ export interface CollectOptions {
   maxPagesPerBot?: number
   maxItems?: number
   budgetMs?: number
+  /** Home directory holding `.orca/bots`; defaults to `homedir()`. */
+  home?: string
+  /** Overrides reading `~/.orca/bots/<dir>/bot.json` (tests). Return null to fall back to `orca bot list`. */
+  readBots?: (home: string) => BoardBot[] | null
+  /** Per-call CLI timeout for item list pages; defaults to `ITEM_CALL_TIMEOUT_MS`. */
+  itemTimeoutMs?: number
 }
 
 function asText(value: unknown): string | null {
@@ -443,7 +454,8 @@ async function fetchBotItems(
   botName: string,
   maxPages: number,
   deadline: number,
-  now: () => number
+  now: () => number,
+  timeoutMs: number
 ): Promise<BotFetchResult> {
   const collected: BoardItem[] = []
   let pages = 0
@@ -456,7 +468,8 @@ async function fetchBotItems(
       truncated = true
       break
     }
-    if (now() > deadline) {
+    const remainingMs = deadline - now()
+    if (remainingMs <= 0) {
       throw new OrcaCliError(
         'orca_cli_timeout',
         `汇总超时（${Math.round((deadline - now()) / 1000)} 秒余量已用尽）`
@@ -474,7 +487,7 @@ async function fetchBotItems(
       '--json'
     ]
     if (cursor) args.push('--cursor', cursor)
-    const stdout = await run(args)
+    const stdout = await run(args, { timeoutMs: Math.min(timeoutMs, remainingMs) })
     const result = parseOrcaJson<RawItemList>(stdout)
     pages += 1
     const rawItems = Array.isArray(result?.items) ? (result.items as RawItem[]) : []
@@ -492,6 +505,68 @@ async function fetchBotItems(
   return { items: collected, pages, truncated }
 }
 
+/**
+ * Reads bot metadata from `~/.orca/bots/<dir>/bot.json` with plain fs reads (no CLI call).
+ * Returns null when the folder is unreadable or contains no valid named bot, so the caller can
+ * fall back to `orca bot list --json`.
+ */
+export function readBotsFromDisk(home: string = homedir()): BoardBot[] | null {
+  const botsDir = join(home, '.orca', 'bots')
+  let entries: string[]
+  try {
+    entries = readdirSync(botsDir)
+  } catch {
+    return null
+  }
+  const seen = new Set<string>()
+  const bots: BoardBot[] = []
+  for (const entry of entries) {
+    let text: string
+    try {
+      text = readFileSync(join(botsDir, entry, 'bot.json'), 'utf8')
+    } catch {
+      continue
+    }
+    const raw = tryParseJson(text)
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const record = raw as RawBot
+    const name = asText(record.name)
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    bots.push({
+      id: asText(record.id) ?? name,
+      name,
+      agent: asText(record.agent),
+      paused: record.paused === true
+    })
+  }
+  if (bots.length === 0) return null
+  bots.sort((a, b) => a.name.localeCompare(b.name))
+  return bots
+}
+
+function botsFromCli(run: RunOrca): Promise<BoardBot[]> {
+  return run(['bot', 'list', '--json']).then((listStdout) => {
+    const listing = parseOrcaJson<RawBotList>(listStdout)
+    const rawBots = Array.isArray(listing?.bots) ? (listing.bots as RawBot[]) : []
+    const seenNames = new Set<string>()
+    const bots: BoardBot[] = []
+    for (const raw of rawBots) {
+      if (!raw || typeof raw !== 'object') continue
+      const name = asText(raw.name)
+      if (!name || seenNames.has(name)) continue
+      seenNames.add(name)
+      bots.push({
+        id: asText(raw.id) ?? name,
+        name,
+        agent: asText(raw.agent),
+        paused: raw.paused === true
+      })
+    }
+    return bots
+  })
+}
+
 export async function collectBoard(run: RunOrca, options: CollectOptions = {}): Promise<BoardSnapshot> {
   const now = options.now ?? Date.now
   const startedAt = now()
@@ -500,29 +575,21 @@ export async function collectBoard(run: RunOrca, options: CollectOptions = {}): 
   const maxItems = options.maxItems ?? MAX_ITEMS_TOTAL
   const budgetMs = options.budgetMs ?? TOTAL_BUDGET_MS
   const deadline = startedAt + budgetMs
+  const itemTimeoutMs = options.itemTimeoutMs ?? ITEM_CALL_TIMEOUT_MS
+  const home = options.home ?? homedir()
+  const readBots = options.readBots ?? readBotsFromDisk
 
-  const listStdout = await run(['bot', 'list', '--json'])
-  const listing = parseOrcaJson<RawBotList>(listStdout)
-  const rawBots = Array.isArray(listing?.bots) ? (listing.bots as RawBot[]) : []
-
-  const seenNames = new Set<string>()
-  const bots: BoardBot[] = []
-  for (const raw of rawBots) {
-    if (!raw || typeof raw !== 'object') continue
-    const name = asText(raw.name)
-    if (!name || seenNames.has(name)) continue
-    seenNames.add(name)
-    bots.push({
-      id: asText(raw.id) ?? name,
-      name,
-      agent: asText(raw.agent),
-      paused: raw.paused === true
-    })
+  let bots: BoardBot[] | null = null
+  try {
+    bots = readBots(home)
+  } catch {
+    bots = null
   }
+  if (!bots) bots = await botsFromCli(run)
 
   const results = await mapPool(bots, concurrency, async (bot): Promise<BotFetchResult> => {
     try {
-      return await fetchBotItems(run, bot.name, maxPages, deadline, now)
+      return await fetchBotItems(run, bot.name, maxPages, deadline, now, itemTimeoutMs)
     } catch (error) {
       return { items: [], pages: 0, truncated: false, error: messageOf(error) }
     }

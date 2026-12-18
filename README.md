@@ -8,7 +8,7 @@
 
 ## 为什么需要它
 
-`orca bot item list --everyone` 只覆盖**单个 bot 自己的各个 chat**，不是跨 bot。本插件先用 `orca bot list --json` 枚举全部 bot，再对每个 bot 调用：
+`orca bot item list --everyone` 只覆盖**单个 bot 自己的各个 chat**，不是跨 bot。本插件直接读取本机 `~/.orca/bots/<dir>/bot.json` 枚举全部 bot（目录读不到或没有有效 bot 时才退回 `orca bot list --json`），再对每个 bot 调用：
 
 ```sh
 orca bot item list --bot '<bot 名>' --all --limit 100 --json
@@ -29,14 +29,15 @@ orca bot item list --bot '<bot 名>' --all --limit 100 --json
   - **转派**（仅进行中的工单）：转派给主人（不唤醒 bot）或另一个 bot（会唤醒它）。
   - **新建工单**：选择目标 bot，填写标题（必填）、描述、完成标准与初始状态（`planned` / `in_progress`），以该 bot 的会话身份创建。
   - 所有状态/字段/转派写入都携带 `--expected-version`，并发修改会失败并提示 CLI 错误后刷新最新数据；不会自动添加 `--force`，Orca 因关联中的开放工作拒绝关闭时会原样显示 CLI 错误。操作进行中禁用按钮；成功后强制刷新快照与详情并清空草稿；失败显示错误码与消息，不做乐观假更新。
-- **自动刷新**：每 45 秒刷新一次；只在面板可见时触发；同一时刻只允许一个刷新任务（worker 侧合并并发请求），不会把 CLI 刷爆。
+- **秒开与后台刷新**：最近一次成功快照会写入插件存储（`snapshot.v1`）。worker 被 Orca 回收后再次打开面板，先立即显示这份缓存（约 10 毫秒内），顶部显示「正在刷新…」，随后在后台完成实时汇总并替换为最新数据；详情面板、筛选和滚动状态不会被重置。没有缓存时等待实时汇总（通常约 1 秒）。
+- **自动刷新**：每 45 秒刷新一次；只在面板可见时触发；同一时刻只允许一个刷新任务（worker 侧合并并发请求），不会把 CLI 刷爆。后台刷新失败时保留上次数据并显示行内警告。
 - **明确的失败反馈**：找不到 `orca` 命令、CLI 超时、单个 bot 读取失败都会在面板中显示错误或警告，不会空白；部分 bot 失败时仍展示其余 bot 的工单。
 - **主题跟随 Orca**：面板全部使用 Orca 原生组件（`Box`、`Row`、`Stack`、`List`/`ListItem`、`Badge`、`Callout`、`Textarea`、`RelativeTime` 等），颜色继承 Orca 主题，亮/暗主题自动适配。
 
 ## 要求
 
 - Orca 桌面端 `>= 1.4.248`（使用了 `Box`、`Textarea`、`RelativeTime` 等组件；开发与实测版本为 1.4.312，macOS）。
-- 本机可调用 `orca` CLI，且当前 Orca 里已有通过 `orca bot list` 能列出的 bot。
+- 本机可调用 `orca` CLI，且 `~/.orca/bots/<dir>/bot.json` 可读（或 `orca bot list` 能列出当前 bot）。
 - 平台：在 macOS 上实测；Linux / Windows 未实测。
 
 ## 安装
@@ -53,7 +54,7 @@ orca plugin install Jeromelll/orca-items-board --json
 orca plugin install Jeromelll/orca-items-board --approve <fingerprint> --json
 ```
 
-安装后的 plugin key 为 `jeromelll.bot-items-board`。也可以指定版本标签，例如 `Jeromelll/orca-items-board@v1.1.0`。
+安装后的 plugin key 为 `jeromelll.bot-items-board`。也可以指定版本标签，例如 `Jeromelll/orca-items-board@v1.1.1`。
 
 更新已安装版本：
 
@@ -104,23 +105,23 @@ orca plugin open local.bot-items-board --panel items-board
 4. 开关「显示已关闭列」决定是否显示第五列 `Closed`（偏好会持久化）。
 5. 右上角「新建工单」展开表单，选择目标 bot 并填写标题等字段后创建。
 6. 点击任意卡片打开详情面板：查看完整字段、链接、问题和最近动态；下方可评论、改状态、编辑字段、转派。已关闭的工单只能评论。
-7. 「刷新」手动强制刷新快照（绕过 worker 的 15 秒短期缓存）；详情面板的「刷新详情」重新读取当前工单。
+7. 「刷新」手动强制刷新快照（绕过 worker 的 15 秒短期缓存与持久缓存，等待实时汇总完成）；详情面板的「刷新详情」重新读取当前工单。
 8. 看板列较宽（256px），窄侧边栏中可左右滑动查看全部列；每列最多显示 60 张卡片，超出会提示用搜索或 bot 筛选缩小范围。
 
 ## 写操作怎么工作
 
 插件的 worker 是 Orca `trusted-worker`，但没有访问 bot item 的 host API，因此所有读写都走本机 `orca` CLI（`execFile` + argv 数组，不经过 shell）：
 
-- 读快照：`orca bot list --json`、`orca bot item list --bot <name> --all --limit 100 --json`、`orca bot item show <number> --json`。
+- 读快照：先只读扫描 `~/.orca/bots/<dir>/bot.json` 枚举 bot（读不到时退回 `orca bot list --json`），再调用 `orca bot item list --bot <name> --all --limit 100 --json`；详情用 `orca bot item show <number> --json`。
 - 写操作：`orca bot item comment / set / reassign / add`。Orca 要求 item 写入必须来自所属 bot 自己的 chat，因此每次写调用会给子进程注入 `ORCA_AGENT_SESSION_ID=<该工单所属 chat.id>`，并删除 `ORCA_AGENT_SESSION_SPAWN_TOKEN`、`ORCA_AGENT_SESSION_TOOL_TOKEN`、`ORCA_ENVIRONMENT`、`ORCA_PAIRING_CODE`、`ORCA_REMOTE_PAIRING`，以该 bot 会话身份通过 Orca 的写入校验。
 - 已有工单的 `chatId` 来自快照或 `bot item show` 的 `item.chat.id`；缺失时直接报错，不尝试写入。
 - 新建工单先通过 `orca bot chats --bot <name> --json` 取一个可用会话（优先 Home chat，否则最近活跃的未关闭 chat，短暂缓存），再用该会话身份执行 `orca bot item add`；没有可用会话时给出可读错误。
-- 任何一次成功写入都会清空 worker 的 15 秒快照缓存，面板随后强制刷新快照与详情。
-- 写操作全部通过 CLI 参数传递，不拼接 shell 命令；不直接读写 Orca 的 sqlite 或内部状态文件。
+- 任何一次成功写入都会清空 worker 的 15 秒快照缓存，面板随后强制刷新快照与详情，并把新的成功快照写回插件存储。
+- 写操作全部通过 CLI 参数传递，不拼接 shell 命令；不直接读写 Orca 的 sqlite 数据库，只只读读取 `~/.orca/bots/<dir>/bot.json` 作为 bot 列表的快速来源。
 
 ## 安全与授权说明
 
-- 插件声明 `execution: "trusted-worker"`、`capabilities: []`：不申请额外 host capability，不读取/修改本机其他文件，只调用本机 `orca` CLI；批准时授予的是「在 Orca 主机上以当前用户运行独立 Node 进程」和「添加一个面板」。
+- 插件声明 `execution: "trusted-worker"`、`capabilities: [{ "kind": "storage:own" }]`：除「在 Orca 主机上以当前用户运行独立 Node 进程」和「添加一个面板」外，只申请插件自己的存储权限，用于保存最近一次成功快照（`snapshot.v1`）。此外只读扫描 `~/.orca/bots/<dir>/bot.json` 并调用本机 `orca` CLI，不修改这些文件。
 - 所有写操作都是操作者在本机 Orca 面板里点击触发的，没有后台自动写、定时写或对外网络请求。
 - 写操作只作用于当前 Orca 里该 bot 可见的工单；转派给其他 bot 会在 Orca 中唤醒该 bot，界面会显示提醒。
 - 不自动加 `--force`；遇到版本冲突、关联开放工作、权限不足或 CLI 拒绝时，原样把错误码与消息显示给操作者。
@@ -128,7 +129,7 @@ orca plugin open local.bot-items-board --panel items-board
 
 ## 数据来源与口径
 
-- **bot 列表**：`orca bot list --json` 的 `result.bots[]`（名称、id、agent、paused）。
+- **bot 列表**：读取 `~/.orca/bots/<dir>/bot.json` 的 `id` / `name` / `agent`（若有 `paused` 则采用，缺省 `false`）；跳过损坏或没有名称的文件，按名称去重。目录不可读或没有有效 bot 时退回 `orca bot list --json` 的 `result.bots[]`。
 - **工单列表**：对每个 bot 调用 `orca bot item list --bot <name> --all --limit 100 --json`；若结果带 `nextCursor`，继续带 `--cursor <c>` 取下一页。
 - **工单详情**：`orca bot item show <number> --json` 的 `result.item` 与 `result.events`。快照与详情都保留 `version` 与 `chat.id` 用于写入。
 - **状态映射**：`needs_you` / `in_progress` / `waiting` / `planned` 对应前四列；`done` 和 `canceled` 归入 `Closed`；其他未知状态暂归入 `Planned`。CLI 写入状态参数分别为 `--status planned|in-progress|waiting|needs-you|done|canceled`。
@@ -138,11 +139,18 @@ orca plugin open local.bot-items-board --panel items-board
 
 ### 并发与限额
 
-- bot 并发上限：8（`src/board.ts` 的 `BOTS_CONCURRENCY`）。
+- bot 并发上限：16（`src/board.ts` 的 `BOTS_CONCURRENCY`，38 个 bot 实测约 0.8–1.2 秒完成整份快照）。
 - 每个 bot 最多翻 20 页（每页最多 100 条）。
 - 单次快照总条目上限 1000，按 `updatedAt` 保留最新的 1000 条，并在面板显示「数据不完整」提示。
-- 单次 CLI 调用超时 20 秒；一次汇总总预算 75 秒；面板请求超时 90 秒。
-- 连续收到多个 `items.snapshot` 请求时，in-flight 请求会被复用；成功后缓存 15 秒（手动刷新 `force: true` 会绕过缓存）；写操作成功后缓存失效。
+- 快照 item list 单次 CLI 调用超时 10 秒（`ITEM_CALL_TIMEOUT_MS`，并受总预算剩余时间封顶）；退回 `orca bot list` 时单次超时 20 秒；一次汇总总预算 75 秒；面板请求超时 30 秒。
+- 连续收到多个 `items.snapshot` 请求时，in-flight 请求会被复用；成功后内存缓存 15 秒（手动刷新 `force: true` 会绕过缓存）；写操作成功后内存缓存失效。
+- 持久缓存：最近一次成功快照写到插件存储的 `snapshot.v1`。首次打开（无缓存）等待实时汇总；有缓存时 worker 立即返回带 `stale: true` 的缓存，同时只启动一个后台刷新，面板随后以 `acceptStale: false` 加入该 in-flight 刷新并换入新数据。刷新失败保留缓存数据并显示行内警告。
+
+### 性能说明
+
+- 此前每次快照都先调用 `orca bot list --json`；该调用在本机可能耗时数秒到 15 秒以上，超过 CLI 的 20 秒超时后整个快照失败。现在正常路径只读 `~/.orca/bots/<dir>/bot.json`（实测约 1–12 毫秒），`orca bot list` 仅作兜底。
+- 38 个 bot 的整份快照实测约 0.8–1.2 秒（16 并发），此前约 5 秒起（视 `orca bot list` 耗时可能更长甚至超时）。
+- worker 被回收后重复打开：先返回持久缓存（实测约 6–10 毫秒），后台约 0.8 秒完成刷新并替换。
 
 ### `orca` 可执行文件解析顺序
 
@@ -160,7 +168,8 @@ worker 通过 `child_process.execFile` 调用 CLI（不经过 shell，参数按 
 ## 已知限制
 
 - 通过 `ORCA_AGENT_SESSION_ID` 以 bot 会话身份调用 CLI 的写路径依赖当前 Orca CLI（1.4.312 实测通过）；若未来 Orca 改动写入校验方式，需要相应更新。
-- 依赖 `orca bot list --json`、`orca bot item list/show --json` 的输出结构（按 Orca 1.4.312 的字段实现）；若未来 CLI 字段改名或改为流式输出，需要相应更新。
+- 依赖 `~/.orca/bots/<dir>/bot.json` 与 `orca bot item list/show --json` 的输出结构（按 Orca 1.4.312 的字段实现）；`bot.json` 没有 `paused` 字段时按 `false` 处理，只有退回 `orca bot list` 才能拿到真实 `paused`。若未来 CLI 或文件名改动，需要相应更新。
+- 持久缓存是插件存储里的单个 JSON 值，受 Orca 单值大小上限（约 256 KiB）约束；实测当前 38 个 bot、约 160 条工单的快照约 180 KiB。超过上限时写入失败只在 worker 日志记录，不阻断实时快照，下次打开需等待实时汇总。
 - 已关闭工单只能评论，不提供重开与字段编辑；附件上传、快回答问题按钮、链接增删不在本版本范围。
 - bot 筛选是单选下拉，不是多选；自动刷新间隔固定 45 秒，不可在界面里配置。
 - 每列最多渲染 60 张卡片；条目很多时靠搜索、bot 筛选或打开/关闭 Closed 列来缩小范围。
@@ -173,10 +182,10 @@ worker 通过 `child_process.execFile` 调用 CLI（不经过 shell，参数按 
 src/
   protocol.ts       面板 <-> worker 请求/响应类型（PluginRequests 声明合并）
   orca-cli.ts       orca CLI 定位、execFile 封装、环境变量覆盖/会话身份、JSON envelope 与错误归类
-  board.ts          跨 bot 枚举、分页、并发池、限流、字段归一化与详情归一化
+  board.ts          跨 bot 枚举（bot.json + CLI 兜底）、分页、并发池、限流、字段归一化与详情归一化
   board-view.ts     状态映射、筛选、分列排序（纯函数）
-  worker.ts         trusted-worker 入口：snapshot/detail 与写操作 handler、缓存与失效
-  panel.tsx         组件面板（看板 + 详情操作）
+  worker.ts         trusted-worker 入口：snapshot/detail 与写操作 handler、内存/持久缓存与失效
+  panel.tsx         组件面板（看板 + 详情操作，stale-while-revalidate）
   mock.ts           假数据（测试 / check / 截图用）
   *.test.ts(x)      单元测试与面板测试（orca/testing）
   panel.check.ts    plugin check 场景：populated / empty / closedShown / detail / detailError / dark / partial / error

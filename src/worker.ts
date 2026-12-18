@@ -1,5 +1,6 @@
 // The plugin worker: answers the panel's requests by running the local `orca` CLI. Snapshots are
 // cached briefly; writes run as the owning bot chat (ORCA_AGENT_SESSION_ID) and invalidate the cache.
+import type { JsonValue } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { collectBoard, itemFromCommandResult, normalizeDetail, type CollectOptions } from './board'
 import {
@@ -31,6 +32,51 @@ export interface WorkerDeps {
 
 const DEFAULT_CACHE_TTL_MS = 15_000
 const DEFAULT_CHAT_CACHE_TTL_MS = 60_000
+/** Plugin-storage key for the last successful snapshot (survives worker reaping). */
+export const SNAPSHOT_STORAGE_KEY = 'snapshot.v1'
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message
+  return String(error)
+}
+
+function withoutStale(snapshot: BoardSnapshot): BoardSnapshot {
+  if (snapshot.stale === undefined) return snapshot
+  const copy: BoardSnapshot = { ...snapshot }
+  delete copy.stale
+  return copy
+}
+
+function isStoredSnapshot(value: unknown): value is BoardSnapshot {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  if (!Array.isArray(record.items) || !Array.isArray(record.bots)) return false
+  if (!Array.isArray(record.partialErrors) || !Array.isArray(record.warnings)) return false
+  if (typeof record.fetchedAt !== 'number' || !Number.isFinite(record.fetchedAt)) return false
+  if (typeof record.durationMs !== 'number' || !Number.isFinite(record.durationMs)) return false
+  if (typeof record.pages !== 'number' || !Number.isFinite(record.pages)) return false
+  for (const rawItem of record.items as unknown[]) {
+    if (!rawItem || typeof rawItem !== 'object') return false
+    const item = rawItem as Record<string, unknown>
+    if (
+      typeof item.key !== 'string' ||
+      typeof item.uid !== 'string' ||
+      typeof item.number !== 'number' ||
+      typeof item.title !== 'string' ||
+      typeof item.status !== 'string' ||
+      typeof item.botName !== 'string' ||
+      typeof item.updatedAt !== 'number'
+    ) {
+      return false
+    }
+  }
+  for (const rawBot of record.bots as unknown[]) {
+    if (!rawBot || typeof rawBot !== 'object') return false
+    const bot = rawBot as Record<string, unknown>
+    if (typeof bot.id !== 'string' || typeof bot.name !== 'string') return false
+  }
+  return true
+}
 
 const STATUS_FLAGS: Record<ItemStatusAction, string> = {
   planned: 'planned',
@@ -105,10 +151,59 @@ export function createWorker(deps: WorkerDeps): (orca: OrcaWorkerApi) => void {
   const chatCacheTtlMs = deps.chatCacheTtlMs ?? DEFAULT_CHAT_CACHE_TTL_MS
   let cache: { snapshot: BoardSnapshot; at: number } | null = null
   let inFlight: Promise<BoardSnapshot> | null = null
+  let persisted: BoardSnapshot | null = null
+  let persistedLoad: Promise<void> | null = null
   const chatCache = new Map<string, { chatId: string; at: number }>()
 
   function invalidate(): void {
     cache = null
+  }
+
+  function ensurePersistedLoaded(orca: OrcaWorkerApi): Promise<void> {
+    if (!persistedLoad) {
+      persistedLoad = (async () => {
+        try {
+          const raw = await orca.storage.get(SNAPSHOT_STORAGE_KEY)
+          if (isStoredSnapshot(raw)) persisted = withoutStale(raw)
+        } catch (error) {
+          orca.log(`items.snapshot: 读取本地缓存失败：${errorMessage(error)}`)
+        }
+      })()
+    }
+    return persistedLoad
+  }
+
+  async function savePersisted(orca: OrcaWorkerApi, snapshot: BoardSnapshot): Promise<void> {
+    const clean = withoutStale(snapshot)
+    persisted = clean
+    try {
+      await orca.storage.set(SNAPSHOT_STORAGE_KEY, clean as unknown as JsonValue)
+    } catch (error) {
+      orca.log(`items.snapshot: 写入本地缓存失败：${errorMessage(error)}`)
+    }
+  }
+
+  function startRefresh(orca: OrcaWorkerApi): Promise<BoardSnapshot> {
+    if (inFlight) return inFlight
+    const task = (async (): Promise<BoardSnapshot> => {
+      try {
+        const snapshot = await collectBoard(deps.run, { ...deps.collect, now })
+        cache = { snapshot, at: now() }
+        await savePersisted(orca, snapshot)
+        if (snapshot.partialErrors.length > 0) {
+          orca.log(
+            `items.snapshot: ${snapshot.partialErrors.length} bot(s) failed: ${snapshot.partialErrors
+              .map((entry) => entry.bot)
+              .join(', ')}`
+          )
+        }
+        return snapshot
+      } finally {
+        inFlight = null
+      }
+    })()
+    inFlight = task
+    return task
   }
 
   async function runAsBot(chatId: string, args: string[]): Promise<string> {
@@ -160,27 +255,18 @@ export function createWorker(deps: WorkerDeps): (orca: OrcaWorkerApi) => void {
   return function activate(orca: OrcaWorkerApi): void {
     orca.panels.handle('items.snapshot', async (input) => {
       const force = input?.force === true
+      const acceptStale = input?.acceptStale !== false
+      await ensurePersistedLoaded(orca)
       if (!force && cache && now() - cache.at < cacheTtlMs) return cache.snapshot
-      if (inFlight) return inFlight
-
-      const task = (async (): Promise<BoardSnapshot> => {
-        try {
-          const snapshot = await collectBoard(deps.run, { ...deps.collect, now })
-          cache = { snapshot, at: now() }
-          if (snapshot.partialErrors.length > 0) {
-            orca.log(
-              `items.snapshot: ${snapshot.partialErrors.length} bot(s) failed: ${snapshot.partialErrors
-                .map((entry) => entry.bot)
-                .join(', ')}`
-            )
-          }
-          return snapshot
-        } finally {
-          inFlight = null
-        }
-      })()
-      inFlight = task
-      return task
+      const staleSnapshot = cache?.snapshot ?? persisted
+      if (!force && acceptStale && staleSnapshot) {
+        // Stale-while-revalidate: answer with the last snapshot immediately, refresh in background.
+        void startRefresh(orca).catch((error) => {
+          orca.log(`items.snapshot: 后台刷新失败：${errorMessage(error)}`)
+        })
+        return { ...staleSnapshot, stale: true }
+      }
+      return startRefresh(orca)
     })
 
     orca.panels.handle('items.detail', async (input): Promise<BoardItemDetail> => {

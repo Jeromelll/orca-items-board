@@ -96,10 +96,13 @@ test('manual refresh asks the worker to bypass its cache', async () => {
   })
   view = await mount(panel, { host })
   await view.settled()
-  assert.deepEqual(inputs, [{ force: false }])
+  assert.deepEqual(inputs, [{ force: false, acceptStale: true }])
 
   await view.press({ text: '刷新' })
-  assert.deepEqual(inputs, [{ force: false }, { force: true }])
+  assert.deepEqual(inputs, [
+    { force: false, acceptStale: true },
+    { force: true, acceptStale: false }
+  ])
   assertClean(view)
 })
 
@@ -241,7 +244,10 @@ test('posts a comment, refreshes snapshot and detail, and clears the draft', asy
   ])
   assert.equal(view.valueOf({ label: '添加评论' }), '')
   assert.ok(view.find({ text: '已评论 #12' }))
-  assert.deepEqual(snapshotInputs, [{ force: false }, { force: true }])
+  assert.deepEqual(snapshotInputs, [
+    { force: false, acceptStale: true },
+    { force: true, acceptStale: false }
+  ])
   assert.equal(detailCalls, 2)
   assertClean(view)
 })
@@ -392,7 +398,77 @@ test('creates a new item for the selected bot and refreshes', async () => {
     }
   ])
   assert.ok(view.find({ text: /已在 Ada 新建工单 #26/ }))
-  assert.deepEqual(snapshotInputs, [{ force: false }, { force: true }])
+  assert.deepEqual(snapshotInputs, [
+    { force: false, acceptStale: true },
+    { force: true, acceptStale: false }
+  ])
   assert.equal(view.find({ label: '新建标题' }), null)
+  assertClean(view)
+})
+
+test('shows a stale cached snapshot, then swaps in fresh data', async () => {
+  const inputs: unknown[] = []
+  const cached = demoSnapshot(Date.now(), { stale: true })
+  const base = demoSnapshot()
+  const fresh: BoardSnapshot = {
+    ...base,
+    items: base.items.map((item, index) =>
+      index === 0 ? { ...item, title: '刷新后的报价单标题' } : item
+    )
+  }
+  const host = mockHost({
+    requests: {
+      'items.snapshot': (input) => {
+        inputs.push(input)
+        return (input as { acceptStale?: boolean })?.acceptStale === false ? fresh : cached
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  await view.settled()
+
+  assert.deepEqual(inputs, [
+    { force: false, acceptStale: true },
+    { force: false, acceptStale: false }
+  ])
+  assert.ok(view.find({ text: /刷新后的报价单标题/ }))
+  assert.equal(view.find({ text: /确认 Q3 供应商报价单/ }), null)
+  assert.equal(view.find({ type: 'Callout' }), null)
+  assertClean(view)
+})
+
+test('keeps the cached snapshot with a warning when the background refresh fails and recovers on retry', async () => {
+  const inputs: unknown[] = []
+  let calls = 0
+  const host = mockHost({
+    requests: {
+      'items.snapshot': (input) => {
+        inputs.push(input)
+        calls += 1
+        if (calls === 1) return demoSnapshot(Date.now(), { stale: true })
+        if (calls === 2) throw hostError('unavailable', '刷新超时（测试）')
+        return demoSnapshot()
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  await view.settled()
+
+  assert.deepEqual(inputs, [
+    { force: false, acceptStale: true },
+    { force: false, acceptStale: false }
+  ])
+  // Cached data stays on screen; the failure is an inline warning, not a blank error state.
+  assert.ok(view.find({ text: /确认 Q3 供应商报价单/ }))
+  assert.ok(view.find({ text: /共 9 条/ }))
+  assert.equal(view.find({ type: 'Callout' })?.props.title, '刷新失败，下面是上次的数据')
+  assert.ok(view.find({ text: /刷新超时（测试）/ }))
+  assert.equal(view.find({ text: '加载失败' }), null)
+
+  await view.press({ text: '重试' })
+  await view.settled()
+  assert.deepEqual(inputs[2], { force: true, acceptStale: false })
+  assert.ok(view.find({ text: /确认 Q3 供应商报价单/ }))
+  assert.equal(view.find({ type: 'Callout' }), null)
   assertClean(view)
 })
