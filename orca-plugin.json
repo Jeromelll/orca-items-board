@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "bot-items-board",
   "name": "Orca Items Board",
-  "version": "1.2.0",
+  "version": "1.2.2",
   "description": "跨 bot 聚合 Orca Items 的交互看板：中文状态分列、筛选搜索，点开卡片以原生风格阅读视图查看并评论、改状态、就地编辑、转派、回答需要你问题和新建工单。",
   "author": {
     "name": "Jerome Wang",

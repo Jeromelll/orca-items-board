@@ -1,5 +1,5 @@
 import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } from 'orca/testing'
-import { demoDetail, demoSnapshot } from './mock'
+import { demoDetail, demoLongDetail, demoLongSnapshot, demoSnapshot, LONG_TOKEN, LONG_URL } from './mock'
 import * as panel from './panel'
 import type { BoardItemDetail, BoardSnapshot } from './protocol'
 
@@ -483,7 +483,7 @@ test('answers a single-select needs-you question with one click and moves it to 
   await view.press({ label: /^#12 / })
   await view.settled()
 
-  await view.press({ text: 'B 版：单价高 2%、月结' })
+  await view.press({ type: 'ListItem', text: /B 版：单价高 2%、月结/ })
   await view.settled()
 
   assert.deepEqual(statusInputs, [
@@ -546,9 +546,9 @@ test('answers a multi-question needs-you ask in one comment with selections and 
   await view.settled()
 
   assert.ok(view.find({ text: '可多选' }))
-  await view.press({ text: '财务' })
-  await view.press({ text: '采购' })
-  await view.press({ text: '高' })
+  await view.press({ type: 'ListItem', text: '财务' })
+  await view.press({ type: 'ListItem', text: '采购' })
+  await view.press({ type: 'ListItem', text: /^高/ })
   await view.type({ label: '其他…' }, '尽量本周')
   assert.equal(view.find({ text: '发送回答' })?.disabled, false)
   await view.press({ text: '发送回答' })
@@ -965,5 +965,48 @@ test('missing chatId disables writes and shows the refresh warning', async () =>
   await view.type({ label: '添加评论' }, '不能发出去')
   assert.equal(view.find({ text: '评论' })?.disabled, true)
   assert.ok(detailInputs.length >= 1)
+  assertClean(view)
+})
+
+test('long titles, URLs, links and option labels stay inside full-width wrapping rows', async () => {
+  const host = mockHost({
+    requests: {
+      'items.snapshot': () => demoLongSnapshot(),
+      'items.detail': (input: { number: number }) =>
+        input.number === 171 ? demoLongDetail() : demoDetail(input.number)
+    },
+    results: { 'shell.openExternal': () => ({ opened: true }) }
+  })
+  view = await mount(panel, { host, persisted: { plugin: { selectedItem: 171 } } })
+  await view.settled()
+
+  // Long option labels render as full-width list rows, never as nowrap buttons.
+  const longOption = view.find({ type: 'ListItem', text: /轮询改每 30 分钟：07:30–24:00/ })
+  assert.ok(longOption)
+  assert.equal(longOption?.props.current, false)
+  assert.ok(view.find({ type: 'ListItem', text: new RegExp(LONG_TOKEN.slice(0, 24)) }))
+  assert.ok(view.find({ text: '推荐' }))
+  assert.equal(
+    view.findAll({ type: 'Button' }).some((button) => /轮询改每 30 分钟/.test(button.text)),
+    false
+  )
+
+  // The long Notion URL is in Markdown context/description and wraps in the renderer.
+  const markdowns = view.findAll({ type: 'Markdown' }).map((entry) => String(entry.props.content))
+  assert.ok(markdowns.some((content) => content.includes(LONG_URL)))
+  assert.ok(markdowns.some((content) => content.includes(LONG_TOKEN)))
+  assert.ok(view.find({ text: /Notion 动态数据库/ }))
+  assert.ok(view.find({ text: new RegExp(LONG_TOKEN) }))
+
+  // Links with long unbroken labels still open through shell.openExternal.
+  await view.press({ type: 'Link', text: /Notion 动态数据库/ })
+  await view.settled()
+  assert.deepEqual(host.callsOf('shell.openExternal'), [{ url: LONG_URL }])
+
+  // Selecting the long option still answers the single-decision question.
+  const base = demoLongSnapshot()
+  assert.ok(view.find({ text: /FundaAI 的采集和推送要改到多及时/ }))
+  assert.equal(view.find({ label: '其他…' })?.props.placeholder, '你的回答…')
+  assert.ok(base.items[0].title.includes(LONG_TOKEN))
   assertClean(view)
 })

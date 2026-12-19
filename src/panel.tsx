@@ -18,6 +18,7 @@ import {
   RelativeTime,
   Row,
   Select,
+  Separator,
   set,
   shell,
   Spinner,
@@ -108,6 +109,13 @@ const OPEN_STATUS_OPTIONS: readonly { value: ItemStatusAction; label: string }[]
 
 function isHttpUrl(value: string | null | undefined): value is string {
   return typeof value === 'string' && /^https?:\/\//i.test(value.trim())
+}
+
+function breakableText(value: string): string {
+  // Link accepts only plain text and has no overflow-wrap; add zero-width breaks so long URLs
+  // and hashes wrap inside the narrow sidebar instead of widening the panel.
+  const withBreaks = value.replace(/([/\-_.:?&=#])/g, '$1\u200B')
+  return withBreaks.replace(/[^\u200B]{24,}/g, (run) => run.replace(/(.{24})/g, '$1\u200B'))
 }
 
 function linkDescriptor(link: BoardLink): { label: string; href: string | null } {
@@ -634,7 +642,7 @@ function renderDetail() {
   ) => (
     <Stack gap="xs">
       <Row justify="between" align="center" gap="xs">
-        <Text weight="semibold" size="sm">
+        <Text muted size="xs">
           {title}
         </Text>
         {!closed && eField !== field ? (
@@ -649,35 +657,32 @@ function renderDetail() {
         ) : null}
       </Row>
       {eField === field ? (
-        <Box border radius="md" background="card" padding="sm">
-          <Stack gap="xs">
-            <Textarea
-              label={title}
-              rows={field === 'description' ? 4 : 2}
-              maxLength={field === 'description' ? 4000 : 2000}
-              value={eDraft}
-              disabled={busy}
-              onChange={(next) => set(editDraft, next)}
-            />
-            <Row gap="xs">
-              <Button
-                size="sm"
-                icon="check"
-                disabled={busy || eDraft === (value ?? '')}
-                onPress={saveEdit}
-              >
-                {busy ? '提交中…' : '保存'}
-              </Button>
-              <Button variant="outline" size="sm" disabled={busy} onPress={cancelEdit}>
-                取消
-              </Button>
-            </Row>
-          </Stack>
-        </Box>
+        <Stack gap="xs">
+          <Textarea
+            label={title}
+            labelHidden
+            rows={field === 'description' ? 4 : 2}
+            maxLength={field === 'description' ? 4000 : 2000}
+            value={eDraft}
+            disabled={busy}
+            onChange={(next) => set(editDraft, next)}
+          />
+          <Row gap="xs" wrap>
+            <Button
+              size="sm"
+              icon="check"
+              disabled={busy || eDraft === (value ?? '')}
+              onPress={saveEdit}
+            >
+              {busy ? '提交中…' : '保存'}
+            </Button>
+            <Button variant="outline" size="sm" disabled={busy} onPress={cancelEdit}>
+              取消
+            </Button>
+          </Row>
+        </Stack>
       ) : value ? (
-        <Box background="muted" radius="sm" padding="sm">
-          <Markdown content={value} />
-        </Box>
+        <Markdown content={value} />
       ) : (
         <Text muted size="xs">
           {placeholder}
@@ -688,13 +693,13 @@ function renderDetail() {
 
   return (
     <Stack gap="md">
-      <Row justify="between" align="center" gap="sm" wrap>
-        <Button variant="outline" size="sm" icon="close" onPress={closeDetail}>
+      <Row justify="between" align="center" gap="xs" wrap>
+        <Button variant="ghost" size="sm" icon="close" onPress={closeDetail}>
           返回看板
         </Button>
         <Row gap="xs" align="center" wrap>
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
             disabled={busy || loading || !position.prev}
             onPress={() => {
@@ -704,7 +709,7 @@ function renderDetail() {
             上一个事项
           </Button>
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
             disabled={busy || loading || !position.next}
             onPress={() => {
@@ -717,7 +722,7 @@ function renderDetail() {
             icon="refresh"
             label="刷新详情"
             tooltip="刷新详情"
-            variant="outline"
+            variant="ghost"
             size="sm"
             disabled={loading || busy || number === null}
             onPress={() => number !== null && void loadDetail(number)}
@@ -773,33 +778,35 @@ function renderDetail() {
               {`事项 #${item.number}${item.chatTitle ? ` · ${item.chatTitle}` : ''}`}
             </Text>
             {eField === 'title' ? (
-              <Box border radius="md" background="card" padding="sm">
-                <Stack gap="xs">
-                  <Input
-                    label="标题"
-                    maxLength={200}
-                    value={eDraft}
-                    disabled={busy}
-                    onChange={(value) => set(editDraft, value)}
-                  />
-                  <Row gap="xs">
-                    <Button
-                      size="sm"
-                      icon="check"
-                      disabled={busy || !eDraft.trim() || eDraft.trim() === item.title}
-                      onPress={saveEdit}
-                    >
-                      {busy ? '提交中…' : '保存'}
-                    </Button>
-                    <Button variant="outline" size="sm" disabled={busy} onPress={cancelEdit}>
-                      取消
-                    </Button>
-                  </Row>
-                </Stack>
-              </Box>
+              <Stack gap="xs">
+                <Input
+                  label="标题"
+                  maxLength={200}
+                  value={eDraft}
+                  disabled={busy}
+                  onChange={(value) => set(editDraft, value)}
+                />
+                <Row gap="xs" wrap>
+                  <Button
+                    size="sm"
+                    icon="check"
+                    disabled={busy || !eDraft.trim() || eDraft.trim() === item.title}
+                    onPress={saveEdit}
+                  >
+                    {busy ? '提交中…' : '保存'}
+                  </Button>
+                  <Button variant="outline" size="sm" disabled={busy} onPress={cancelEdit}>
+                    取消
+                  </Button>
+                </Row>
+              </Stack>
             ) : (
-              <Row gap="xs" align="center" wrap>
-                <Heading level={2}>{item.title}</Heading>
+              <Row gap="xs" align="start">
+                <Box grow>
+                  <Text size="md" weight="semibold">
+                    {item.title}
+                  </Text>
+                </Box>
                 {!closed ? (
                   <IconButton
                     icon="edit"
@@ -817,32 +824,35 @@ function renderDetail() {
               <Badge tone="neutral">{item.botName}</Badge>
               <Text muted size="xs">{`版本 v${item.version}`}</Text>
               <Text muted size="xs">{`· 更新于 ${clockTime(item.updatedAt)}`}</Text>
-              <Text muted size="xs">{`· 聊天：${item.chatTitle ?? '（无标题）'}`}</Text>
             </Row>
-            <Text muted size="xs">
-              {position.index >= 0
-                ? `第 ${position.index + 1} 项，共 ${position.total} 项`
-                : `不在当前筛选结果中（共 ${position.total} 项）`}
-            </Text>
+            <Row gap="xs" wrap align="center">
+              <Text muted size="xs">
+                {position.index >= 0
+                  ? `第 ${position.index + 1} 项，共 ${position.total} 项`
+                  : `不在当前筛选结果中（共 ${position.total} 项）`}
+              </Text>
+              <Text muted size="xs">{`负责人：${assigneeName}`}</Text>
+            </Row>
           </Stack>
 
           {closed ? (
-            <Row gap="xs" align="center" wrap>
-              <Button
-                size="sm"
-                icon="refresh"
-                disabled={busy || !item.chatId}
-                onPress={() => applyStatus('in_progress', {})}
-              >
-                {busy ? '提交中…' : '重新打开'}
-              </Button>
-              <Text size="xs">{`负责人：${assigneeName}`}</Text>
+            <Stack gap="xs">
+              <Row gap="xs" align="center" wrap>
+                <Button
+                  size="sm"
+                  icon="refresh"
+                  disabled={busy || !item.chatId}
+                  onPress={() => applyStatus('in_progress', {})}
+                >
+                  {busy ? '提交中…' : '重新打开'}
+                </Button>
+              </Row>
               <Text muted size="xs">
                 已关闭工单可重新打开或评论；字段编辑已隐藏。
               </Text>
-            </Row>
+            </Stack>
           ) : (
-            <Stack gap="xs">
+            <Stack gap="sm">
               <Row gap="xs" align="center" wrap>
                 <Button
                   size="sm"
@@ -897,10 +907,9 @@ function renderDetail() {
                   转派
                 </Button>
               </Row>
-              <Text size="xs">{`负责人：${assigneeName}`}</Text>
 
               {panel === 'cancel' ? (
-                <Box border radius="md" background="card" padding="sm">
+                <Box background="muted" radius="md" padding="sm">
                   <Stack gap="xs">
                     <Text weight="semibold" size="sm">
                       取消事项
@@ -912,7 +921,7 @@ function renderDetail() {
                       disabled={busy}
                       onChange={(value) => set(cancelReason, value)}
                     />
-                    <Row gap="xs">
+                    <Row gap="xs" wrap>
                       <Button
                         size="sm"
                         tone="danger"
@@ -944,7 +953,7 @@ function renderDetail() {
               ) : null}
 
               {panel === 'waiting' ? (
-                <Box border radius="md" background="card" padding="sm">
+                <Box background="muted" radius="md" padding="sm">
                   <Stack gap="xs">
                     <Text weight="semibold" size="sm">
                       {`${item.title} 在等待什么？`}
@@ -957,7 +966,7 @@ function renderDetail() {
                       disabled={busy}
                       onChange={(value) => set(waitingNote, value)}
                     />
-                    <Row gap="xs">
+                    <Row gap="xs" wrap>
                       <Button
                         size="sm"
                         disabled={busy || !noteDraft.trim() || !item.chatId}
@@ -988,7 +997,7 @@ function renderDetail() {
               ) : null}
 
               {panel === 'needs_you' ? (
-                <Box border radius="md" background="card" padding="sm">
+                <Box background="muted" radius="md" padding="sm">
                   <Stack gap="xs">
                     <Text weight="semibold" size="sm">
                       向主人提问
@@ -1030,7 +1039,7 @@ function renderDetail() {
                         填写问题后才能添加选项。
                       </Text>
                     ) : null}
-                    <Row gap="xs">
+                    <Row gap="xs" wrap>
                       <Button
                         size="sm"
                         disabled={
@@ -1073,7 +1082,7 @@ function renderDetail() {
               ) : null}
 
               {panel === 'reassign' ? (
-                <Box border radius="md" background="card" padding="sm">
+                <Box background="muted" radius="md" padding="sm">
                   <Stack gap="xs">
                     <Select
                       label="转派给"
@@ -1092,7 +1101,7 @@ function renderDetail() {
                     <Text tone="warning" size="xs">
                       转派给另一个 bot 会唤醒它；转派给主人不会唤醒 bot。
                     </Text>
-                    <Row gap="xs">
+                    <Row gap="xs" wrap>
                       <Button
                         size="sm"
                         disabled={busy || !item.chatId}
@@ -1116,7 +1125,7 @@ function renderDetail() {
           )}
 
           {item.status === 'needs_you' && current.question ? (
-            <Box border="warning" radius="md" background="card" padding="sm">
+            <Box background="muted" radius="md" padding="sm">
               <Stack gap="sm">
                 <Row gap="xs" align="center" wrap>
                   <Badge tone="warning">需要你</Badge>
@@ -1146,32 +1155,30 @@ function renderDetail() {
                           </Text>
                         ) : null}
                       </Row>
-                      <Stack gap="xs">
-                        {decision.options.map((option, oIndex) => (
-                          <Row
-                            key={`${oIndex}:${option.label}`}
-                            gap="xs"
-                            align="center"
-                            wrap
-                          >
-                            <Button
-                              size="sm"
-                              variant={selected.includes(option.label) ? 'solid' : 'outline'}
-                              tone={option.recommended ? 'accent' : undefined}
+                      <Box border radius="md" background="card" padding="xs">
+                        <List label={decision.prompt}>
+                          {decision.options.map((option, oIndex) => (
+                            <ListItem
+                              key={`${oIndex}:${option.label}`}
+                              current={selected.includes(option.label)}
                               disabled={busy || !item.chatId}
                               onPress={() => toggleOption(dIndex, decision, option.label)}
                             >
-                              {option.label}
-                            </Button>
-                            {option.recommended ? <Badge tone="accent">推荐</Badge> : null}
-                            {option.detail ? (
-                              <Text muted size="xs">
-                                {option.detail}
-                              </Text>
-                            ) : null}
-                          </Row>
-                        ))}
-                      </Stack>
+                              <Row gap="xs" align="center" wrap>
+                                <Text size="sm" weight="medium">
+                                  {option.label}
+                                </Text>
+                                {option.recommended ? <Badge tone="accent">推荐</Badge> : null}
+                              </Row>
+                              {option.detail ? (
+                                <Text muted size="xs">
+                                  {option.detail}
+                                </Text>
+                              ) : null}
+                            </ListItem>
+                          ))}
+                        </List>
+                      </Box>
                     </Stack>
                   )
                 })}
@@ -1204,9 +1211,9 @@ function renderDetail() {
           ) : null}
 
           {item.status === 'needs_you' && !current.question ? (
-            <Box border="warning" radius="md" background="card" padding="sm">
+            <Box background="muted" radius="md" padding="sm">
               <Stack gap="xs">
-                <Row gap="xs" align="center">
+                <Row gap="xs" align="center" wrap>
                   <Badge tone="warning">需要你</Badge>
                 </Row>
                 {item.questionText ? (
@@ -1224,65 +1231,59 @@ function renderDetail() {
           {renderBodyField('doneMeans', '完成标准', '编辑完成标准', item.doneMeans, '暂无完成标准')}
 
           {item.status === 'waiting' ? (
-            <Box border radius="sm" background="muted" padding="sm">
-              <Stack gap="xs">
-                <Row gap="xs" align="center" wrap>
-                  <Text weight="semibold" size="xs">
-                    等待中
+            <Stack gap="xs">
+              <Row gap="xs" align="center" wrap>
+                <Text muted size="xs">
+                  等待中
+                </Text>
+                {item.waitAt ? (
+                  <Text muted size="xs">
+                    <RelativeTime at={item.waitAt} format="short" />
                   </Text>
-                  {item.waitAt ? (
-                    <Text muted size="xs">
-                      <RelativeTime at={item.waitAt} format="short" />
-                    </Text>
-                  ) : null}
-                </Row>
-                <Text size="sm">{item.waitText ?? '等待中（未填写等待说明）'}</Text>
-              </Stack>
-            </Box>
+                ) : null}
+              </Row>
+              <Text size="sm">{item.waitText ?? '等待中（未填写等待说明）'}</Text>
+            </Stack>
           ) : null}
 
           {closed ? (
-            <Box border radius="sm" background="muted" padding="sm">
-              <Text size="sm">
-                {`${item.status === 'done' ? '已完成' : '已取消'}${item.closeNote ? `：${item.closeNote}` : ''}`}
-              </Text>
-            </Box>
+            <Text size="sm">
+              {`${item.status === 'done' ? '已完成' : '已取消'}${item.closeNote ? `：${item.closeNote}` : ''}`}
+            </Text>
           ) : null}
 
           {current.links.length > 0 ? (
-            <Stack gap="xs">
-              <Text weight="semibold" size="sm">
+            <Stack gap="sm">
+              <Text muted size="xs">
                 链接
               </Text>
-              <Stack gap="xs">
+              <Stack gap="sm">
                 {current.links.map((link, index) => {
                   const { label, href } = linkDescriptor(link)
                   return (
-                    <Box
-                      key={`${index}:${link.kind}:${link.ref ?? ''}`}
-                      border
-                      radius="sm"
-                      background="card"
-                      padding="xs"
-                    >
-                      <Row gap="xs" align="center" wrap>
-                        {href ? (
-                          <Link onPress={() => openExternal(href)}>{label}</Link>
-                        ) : (
-                          <Text size="sm">{label}</Text>
-                        )}
-                        {link.state ? <Badge tone="neutral">{link.state}</Badge> : null}
-                      </Row>
-                    </Box>
+                    <Stack key={`${index}:${link.kind}:${link.ref ?? ''}`} gap="xs">
+                      {href ? (
+                        <Link onPress={() => openExternal(href)}>
+                          {breakableText(label)}
+                        </Link>
+                      ) : (
+                        <Text size="sm" weight="medium">
+                          {label}
+                        </Text>
+                      )}
+                      {link.state ? <Badge tone="neutral">{link.state}</Badge> : null}
+                    </Stack>
                   )
                 })}
               </Stack>
             </Stack>
           ) : null}
 
+          <Separator />
+
           <Stack gap="sm">
             <Row justify="between" align="center" gap="xs">
-              <Text weight="semibold" size="sm">
+              <Text muted size="xs">
                 动态
               </Text>
               {feedEvents.length > 0 ? (
@@ -1294,7 +1295,7 @@ function renderDetail() {
                 暂无动态
               </Text>
             ) : (
-              <Stack gap="xs">
+              <Stack gap="sm">
                 {hiddenEvents > 0 ? (
                   <Row justify="center">
                     <Button
@@ -1306,11 +1307,11 @@ function renderDetail() {
                     </Button>
                   </Row>
                 ) : null}
-                {visibleEvents.map((event) =>
-                  event.kind === 'commented' ? (
-                    <Box key={event.id} border radius="md" background="card" padding="sm">
+                {visibleEvents.map((event, index) => (
+                  <Stack key={event.id} gap="sm">
+                    {event.kind === 'commented' ? (
                       <Stack gap="xs">
-                        <Row justify="between" align="center" gap="xs">
+                        <Row justify="between" align="center" gap="xs" wrap>
                           <Text weight="semibold" size="xs">
                             {event.actor}
                           </Text>
@@ -1320,20 +1321,23 @@ function renderDetail() {
                         </Row>
                         <Markdown content={event.text || '（空评论）'} />
                       </Stack>
-                    </Box>
-                  ) : (
-                    <Row key={event.id} gap="xs" align="center" wrap>
-                      <Text muted size="xs">
-                        {event.text}
-                      </Text>
-                      <Text muted size="xs">
-                        <RelativeTime at={event.at} format="short" />
-                      </Text>
-                    </Row>
-                  )
-                )}
+                    ) : (
+                      <Row gap="xs" align="center" wrap>
+                        <Text muted size="xs">
+                          {event.text}
+                        </Text>
+                        <Text muted size="xs">
+                          <RelativeTime at={event.at} format="short" />
+                        </Text>
+                      </Row>
+                    )}
+                    {index < visibleEvents.length - 1 ? <Separator /> : null}
+                  </Stack>
+                ))}
               </Stack>
             )}
+
+            <Separator />
 
             <Stack gap="xs">
               <Textarea
@@ -1346,7 +1350,7 @@ function renderDetail() {
                 disabled={busy}
                 onChange={(value) => set(commentDraft, value)}
               />
-              <Row gap="xs" align="center">
+              <Row gap="xs" align="center" wrap>
                 <Button
                   size="sm"
                   icon="edit"

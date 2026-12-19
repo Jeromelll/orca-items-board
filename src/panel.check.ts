@@ -1,7 +1,7 @@
 // `orca plugin check` renders the panel once per scenario against a stand-in host.
 // Every request is stubbed with fake demo data, so check never runs the real orca CLI.
 import { defineCheck, hostError } from 'orca/testing'
-import { demoDetail, demoSnapshot } from './mock'
+import { demoDetail, demoLongDetail, demoLongSnapshot, demoSnapshot } from './mock'
 import type { BoardSnapshot, MutationResult } from './protocol'
 
 const emptySnapshot: BoardSnapshot = {
@@ -49,6 +49,15 @@ export default defineCheck({
   detailWaiting: {
     persisted: { plugin: { selectedItem: 7 } },
     requests: demoRequests()
+  },
+  detailLong: {
+    persisted: { plugin: { selectedItem: 171 } },
+    requests: {
+      ...demoRequests(),
+      'items.snapshot': () => demoLongSnapshot(),
+      'items.detail': (input: { number: number }) =>
+        input.number === 171 ? demoLongDetail() : demoDetail(input.number)
+    }
   },
   detailClosed: {
     persisted: { plugin: { selectedItem: 3, showClosed: true } },

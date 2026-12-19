@@ -353,3 +353,130 @@ export function demoDetail(number: number, now: number = Date.now()): BoardItemD
     events
   }
 }
+
+export const LONG_URL =
+  'https://app.notion.com/p/MU-FY27Q1-FUNDA-12-18-MU-FY27Q1-FUNDA-12-18-43a49afb88cd818cb6fecdeb9b42391b'
+export const LONG_TOKEN =
+  'Discord_fundaai_channel_sync_2026_12_18_FundaAI_GeoScope_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+
+/** Long, unbroken strings and long option labels for width checks. */
+export function demoLongSnapshot(now: number = Date.now()): BoardSnapshot {
+  const base = demoSnapshot(now)
+  const minute = 60_000
+  const item: BoardItem = {
+    key: 'Ada:demo-long',
+    uid: 'demo-long',
+    number: 171,
+    title: `FundaAI/GeoScope 文章采集提频与推送方式拍板 ${LONG_TOKEN}`,
+    status: 'needs_you',
+    botName: 'Ada',
+    ownerName: 'Ada',
+    assigneeName: 'Ada',
+    description: `现状：GeoScope/FundaAI 付费源由 ~/bin/geoscope-watch.py 每 2 小时（08:00–22:00）轮询，写入 Notion 动态数据库（来源 FUNDA），无邮件推送；Discord #fundaai 由 Finance Circle Bot 2 在发文时即时推送。参考 ${LONG_URL} 与 ${LONG_TOKEN}。`,
+    doneMeans: `主人选定轮询频率与推送方式，Orca 自动化与采集口径按选定的方案更新并演练一次，参考 ${LONG_TOKEN}`,
+    waitText: null,
+    waitAt: null,
+    questionText: 'FundaAI 的采集和推送要改到多及时？',
+    closeNote: null,
+    chatTitle: '[Discord信源推送时效] 他们Discord群里边一旦有信息源有更新 也会推送的 不知道我们现在的方式是否足够及时呢 好像我也没看到最新的MU的这',
+    linkCount: 2,
+    version: 7,
+    chatId: 'demo-chat-ada-home',
+    updatedAt: now - 4 * minute,
+    createdAt: now - 2 * minute,
+    closedAt: null,
+    lastActivityAt: now - 4 * minute
+  }
+  return { ...base, items: [item, ...base.items] }
+}
+
+export function demoLongDetail(now: number = Date.now()): BoardItemDetail {
+  const item = demoLongSnapshot(now).items[0]
+  const minute = 60_000
+  const question: BoardQuestionDetail = {
+    text: `能做 webhook，但即时触发要上游在发文那一刻主动 POST 过来；核对下来上游没有这个口子。参考 ${LONG_URL}。请选用哪种方式做到接近即时？`,
+    eventId: 'e206',
+    context: `现状：GeoScope/FundaAI 付费源由 Orca 自动化「GeoScope FundaAI 文章更新」每 2 小时（08:00–22:00）轮询，写入 Notion 动态数据库（来源 FUNDA），无邮件推送；Discord #fundaai 由 Finance Circle Bot 2 在发文时即时推送。已补采 22 块正文已写入 Notion：${LONG_URL}，另有长串标识 ${LONG_TOKEN}。`,
+    decisions: [
+      {
+        prompt: 'FundaAI 的采集和推送要改到多及时？',
+        options: [
+          {
+            label: '轮询改每 30 分钟：07:30–24:00，另补 00:30 一班（延迟 ≤30 分钟）',
+            detail: `写入 Notion 动态数据库 ${LONG_URL}，并保留 2 小时轮询兜底`,
+            recommended: true
+          },
+          {
+            label: `保留 2 小时轮询，只在 23:00、00:30 加两班，参考 ${LONG_TOKEN}`,
+            detail: null,
+            recommended: false
+          },
+          { label: '加密轮询，并另加邮件推送（email-hub）', detail: null, recommended: false },
+          { label: '先不动，维持现状', detail: null, recommended: false }
+        ],
+        multi: false
+      },
+      {
+        prompt: '要同步哪些人和渠道？',
+        options: [
+          { label: 'Discord #fundaai 与 Notion 动态库', detail: null, recommended: false },
+          { label: `邮件推送 ${LONG_URL}`, detail: null, recommended: false }
+        ],
+        multi: true
+      }
+    ]
+  }
+  const events: BoardItemDetail['events'] = [
+    {
+      id: 'e201',
+      kind: 'made',
+      actor: 'Bot',
+      actorKind: 'bot',
+      at: now - 20 * minute,
+      text: '添加了此事项'
+    },
+    {
+      id: 'e202',
+      kind: 'commented',
+      actor: 'Bot',
+      actorKind: 'bot',
+      at: now - 12 * minute,
+      text: `已补采 22 块正文写入 Notion：${LONG_URL}。${LONG_TOKEN}`
+    },
+    {
+      id: 'e203',
+      kind: 'commented',
+      actor: 'Bot',
+      actorKind: 'bot',
+      at: now - 6 * minute,
+      text: question.context ?? question.text
+    },
+    {
+      id: 'e204',
+      kind: 'status',
+      actor: 'Bot',
+      actorKind: 'bot',
+      at: now - 4 * minute,
+      text: `将此事项移至 需要你（${LONG_TOKEN}）`
+    }
+  ]
+  return {
+    item,
+    links: [
+      {
+        kind: 'url',
+        ref: LONG_URL,
+        title: `Notion 动态数据库 · ${LONG_URL}`,
+        state: 'open'
+      },
+      {
+        kind: 'file',
+        ref: `/Users/jerome/very/long/path/without/spaces/${LONG_TOKEN}.pdf`,
+        title: null,
+        state: null
+      }
+    ],
+    question,
+    events
+  }
+}
