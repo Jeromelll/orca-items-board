@@ -1,6 +1,6 @@
 {
   "name": "orca-items-board",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "An Orca desktop plugin: an interactive sidebar board of Orca Items across every bot.",
   "license": "MIT",
