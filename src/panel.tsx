@@ -26,10 +26,10 @@ import {
   Switch,
   Text,
   Textarea,
+  update,
   type PanelContext
 } from 'orca'
 import {
-  ALL_COLUMNS,
   boardListItems,
   bucketItems,
   composeAnswerText,
@@ -40,7 +40,6 @@ import {
   parseOptionLines,
   statusLabel,
   statusTone,
-  type BadgeTone,
   type ColumnBucket
 } from './board-view'
 import type {
@@ -55,7 +54,7 @@ import type {
   UpdateItemInput
 } from './protocol'
 
-export const AUTO_REFRESH_MS = 45_000
+export const AUTO_REFRESH_MS = 2_000
 export const MAX_CARDS_PER_COLUMN = 60
 const REQUEST_TIMEOUT_MS = 30_000
 
@@ -65,6 +64,7 @@ const lastError = atom<string | null>(null)
 const query = atom('')
 const botFilter = atom('all')
 const showClosed = atom('showClosed', false, { persist: 'plugin' })
+const collapsedSections = atom<Record<string, boolean>>({})
 
 const selectedItem = atom<number | null>('selectedItem', null, { persist: 'plugin' })
 const detail = atom<BoardItemDetail | null>(null)
@@ -154,6 +154,9 @@ function linkDescriptor(link: BoardLink): { label: string; href: string | null }
 
 let inFlight = false
 let activeSignal: AbortSignal | undefined
+let panelCtx: PanelContext | null = null
+let lastVisible = true
+let detailRequestSeq = 0
 
 function describeError(error: unknown): string {
   if (error && typeof error === 'object') {
@@ -224,24 +227,36 @@ function resetDetailState(): void {
   set(feedLimit, 20)
 }
 
-async function loadDetail(number: number): Promise<void> {
-  set(detailLoading, true)
-  set(detailError, null)
+async function loadDetail(
+  number: number,
+  options: { background?: boolean } = {}
+): Promise<void> {
+  const background = options.background === true
+  const seq = ++detailRequestSeq
+  if (!background) {
+    set(detailLoading, true)
+    set(detailError, null)
+  }
   try {
     const answer = await plugin.request(
       'items.detail',
       { number },
       { signal: activeSignal, timeoutMs: REQUEST_TIMEOUT_MS }
     )
-    if (read(selectedItem) !== number) return
+    if (seq !== detailRequestSeq || read(selectedItem) !== number) return
     set(detail, answer)
+    set(detailError, null)
   } catch (error) {
     const code = errorCode(error)
-    if (code !== 'cancelled' && read(selectedItem) === number) {
+    if (
+      code !== 'cancelled' &&
+      seq === detailRequestSeq &&
+      read(selectedItem) === number
+    ) {
       set(detailError, describeError(error))
     }
   } finally {
-    set(detailLoading, false)
+    if (!background) set(detailLoading, false)
   }
 }
 
@@ -301,16 +316,55 @@ async function runAction(
   }
 }
 
+/**
+ * Auto-refresh tick shared by the interval timer and the "visible again" wake-up. Skips while
+ * hidden, while a snapshot request is in flight, or while a mutation is running; when the detail
+ * view is open it reloads detail only after a fresh snapshot arrives, without touching drafts.
+ */
+async function pollRefresh(): Promise<void> {
+  if (!panelCtx || !read(panelCtx.visible)) return
+  if (inFlight || read(actionBusy)) return
+  const before = read(snapshot)
+  await refresh(false)
+  const after = read(snapshot)
+  if (!after) return
+  const number = read(selectedItem)
+  if (number === null) return
+  const beforeItem = before?.items.find((item) => item.number === number)
+  const afterItem = after.items.find((item) => item.number === number)
+  const fresh = !before || after.fetchedAt !== before.fetchedAt
+  const itemChanged =
+    (beforeItem !== undefined || afterItem !== undefined) &&
+    (!beforeItem ||
+      !afterItem ||
+      beforeItem.version !== afterItem.version ||
+      beforeItem.status !== afterItem.status ||
+      beforeItem.updatedAt !== afterItem.updatedAt)
+  if (fresh || itemChanged) await loadDetail(number, { background: true })
+}
+
+function noteVisibility(visible: boolean): void {
+  if (visible === lastVisible) return
+  lastVisible = visible
+  if (visible) {
+    queueMicrotask(() => {
+      void pollRefresh()
+    })
+  }
+}
+
 /** Runs once before the first render; timers and listeners end with the panel. */
 export function setup(ctx: PanelContext): void {
   activeSignal = ctx.signal
+  panelCtx = ctx
+  lastVisible = read(ctx.visible)
   const timer = setInterval(() => {
-    if (!read(ctx.visible)) return
-    void refresh(false)
+    void pollRefresh()
   }, AUTO_REFRESH_MS)
   ctx.subscriptions.push({
     dispose: () => {
       clearInterval(timer)
+      if (panelCtx === ctx) panelCtx = null
       if (activeSignal === ctx.signal) activeSignal = undefined
     }
   })
@@ -331,72 +385,82 @@ function clockTime(timestamp: number): string {
   }
 }
 
-function cardDescription(item: BoardItem): string {
-  const parts = [item.botName, `更新 ${clockTime(item.updatedAt)}`]
-  if (isClosedStatus(item.status)) parts.push(statusLabel(item.status))
-  if (item.status === 'waiting') {
-    parts.push(item.waitText ? `等待：${item.waitText}` : '等待中（未填写等待说明）')
-  }
-  if (item.status === 'needs_you' && item.questionText) {
-    parts.push(`需要你：${item.questionText}`)
-  }
-  return parts.join(' · ')
+function updatedIndicator(fetchedAt: number): string {
+  const age = Date.now() - fetchedAt
+  if (age >= 0 && age < 60_000) return '刚刚更新 · 自动更新'
+  return `更新于 ${clockTime(fetchedAt)} · 自动更新`
 }
 
-function renderCard(item: BoardItem) {
+function rowSnippet(item: BoardItem): string | null {
+  if (item.status === 'waiting') {
+    return `等待：${item.waitText?.trim() || '等待中（未填写等待说明）'}`
+  }
+  if (item.status === 'needs_you' && item.questionText) {
+    return `需要你：${item.questionText}`
+  }
+  return null
+}
+
+function renderRow(item: BoardItem) {
+  const snippet = rowSnippet(item)
   return (
-    <Box key={item.key} border radius="md" background="card" padding="xs">
-      <List label={`工单 #${item.number}`}>
-        <ListItem
-          icon={item.status === 'needs_you' ? 'flag' : 'file-text'}
-          title={`#${item.number} ${item.title}`}
-          description={cardDescription(item)}
-          onPress={() => void openItem(item.number)}
-        />
-      </List>
-    </Box>
+    <ListItem key={item.key} onPress={() => void openItem(item.number)}>
+      <Stack gap="xs">
+        <Text weight="semibold" size="sm">{`#${item.number} ${item.title}`}</Text>
+        <Text muted size="xs">
+          {`${item.botName} · `}
+          <RelativeTime at={item.updatedAt} format="short" />
+          {isClosedStatus(item.status) ? ` · ${statusLabel(item.status)}` : ''}
+        </Text>
+        {snippet ? (
+          <Text
+            size="xs"
+            truncate
+            tone={item.status === 'needs_you' ? 'warning' : undefined}
+            muted={item.status !== 'needs_you'}
+          >
+            {snippet}
+          </Text>
+        ) : null}
+      </Stack>
+    </ListItem>
   )
 }
 
-function renderColumn(bucket: ColumnBucket) {
+function renderSection(bucket: ColumnBucket) {
   const { def, items } = bucket
+  const collapsed = read(collapsedSections)[def.key] === true
   const shown = items.slice(0, MAX_CARDS_PER_COLUMN)
   const hidden = items.length - shown.length
   return (
-    <Box
-      key={def.key}
-      width={256}
-      minWidth={256}
-      shrink={false}
-      background="muted"
-      radius="lg"
-      padding="sm"
-    >
-      <Stack gap="sm">
-        <Row justify="between" align="center" gap="xs">
-          <Text weight="semibold" size="sm">
-            {def.title}
-          </Text>
-          <Badge tone={def.tone as BadgeTone}>{items.length}</Badge>
+    <List key={def.key} label={`${def.title} ${items.length}`}>
+      <ListItem
+        key={`section:${def.key}`}
+        onPress={() =>
+          update(collapsedSections, (previous) => ({
+            ...previous,
+            [def.key]: !previous[def.key]
+          }))
+        }
+      >
+        <Row gap="xs" align="center" justify="between">
+          <Row gap="xs" align="center">
+            <Text muted size="sm">
+              {collapsed ? '▸' : '▾'}
+            </Text>
+            <Text muted size="xs" weight="semibold">{`${def.title} ${items.length}`}</Text>
+          </Row>
         </Row>
-        <Box scroll="y" height={520}>
-          <Stack gap="xs">
-            {shown.length === 0 ? (
-              <Text muted size="xs">
-                暂无工单
-              </Text>
-            ) : (
-              shown.map(renderCard)
-            )}
-            {hidden > 0 ? (
-              <Text muted size="xs">
-                {`另有 ${hidden} 条未显示；用搜索或 bot 筛选缩小范围，或加宽侧边栏。`}
-              </Text>
-            ) : null}
-          </Stack>
-        </Box>
-      </Stack>
-    </Box>
+      </ListItem>
+      {!collapsed ? shown.map(renderRow) : null}
+      {!collapsed && hidden > 0 ? (
+        <ListItem key={`hidden:${def.key}`} disabled>
+          <Text muted size="xs">
+            {`另有 ${hidden} 条未显示；用搜索或 bot 筛选缩小范围。`}
+          </Text>
+        </ListItem>
+      ) : null}
+    </List>
   )
 }
 
@@ -1428,7 +1492,7 @@ function renderBoard(snap: BoardSnapshot | null) {
   const filtered = snap ? filterItems(snap.items, activeBot, q) : []
   const buckets = bucketItems(filtered)
   const isFiltered = activeBot !== 'all' || q.trim() !== ''
-  const visibleColumns = buckets.columns.filter(
+  const visibleSections = buckets.columns.filter(
     (bucket) => bucket.def.key === 'closed' ? closed : OPEN_COLUMNS.includes(bucket.def)
   )
 
@@ -1461,10 +1525,16 @@ function renderBoard(snap: BoardSnapshot | null) {
 
   return (
     <Stack gap="md">
-      <Stack gap="xs">
-        <Row justify="between" align="center" gap="sm">
-          <Heading level={3}>工单看板</Heading>
-          <Row gap="xs" align="center">
+      <Stack gap="sm">
+        <Row justify="between" align="center" gap="xs" wrap>
+          <Row gap="xs" align="center" wrap>
+            <Heading level={2}>工单看板</Heading>
+            {snap ? <Text muted size="xs">{`共 ${buckets.total} 条`}</Text> : null}
+            {snap && isFiltered ? (
+              <Text muted size="xs">{`· 已筛选，全部 ${snap.items.length} 条`}</Text>
+            ) : null}
+          </Row>
+          <Row gap="xs" align="center" wrap>
             <Button
               variant="outline"
               size="sm"
@@ -1475,7 +1545,7 @@ function renderBoard(snap: BoardSnapshot | null) {
               新建工单
             </Button>
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
               icon="refresh"
               disabled={busy}
@@ -1486,24 +1556,10 @@ function renderBoard(snap: BoardSnapshot | null) {
           </Row>
         </Row>
         {snap ? (
-          <Stack gap="xs">
-            <Row gap="xs" wrap align="center">
-              <Text muted size="xs">{`共 ${buckets.total} 条`}</Text>
-              {isFiltered ? (
-                <Text muted size="xs">{`· 已筛选，全部 ${snap.items.length} 条`}</Text>
-              ) : null}
-              <Text muted size="xs">{`· 更新于 ${clockTime(snap.fetchedAt)}`}</Text>
-              <Text muted size="xs">· 点击卡片查看并操作</Text>
-              {busy ? <Text muted size="xs">· 正在刷新…</Text> : null}
-            </Row>
-            <Row gap="xs" wrap>
-              {ALL_COLUMNS.map((def) => (
-                <Badge key={def.key} tone={def.tone as BadgeTone}>
-                  {`${def.title} ${buckets.counts[def.key]}`}
-                </Badge>
-              ))}
-            </Row>
-          </Stack>
+          <Row gap="xs" align="center" wrap>
+            <Text muted size="xs">{updatedIndicator(snap.fetchedAt)}</Text>
+            {busy ? <Text muted size="xs">· 正在刷新…</Text> : null}
+          </Row>
         ) : null}
       </Stack>
 
@@ -1599,14 +1655,11 @@ function renderBoard(snap: BoardSnapshot | null) {
             options={botOptions}
             onChange={(value) => set(botFilter, value)}
           />
-          <Row justify="between" align="center" gap="xs" wrap>
-            <Switch
-              label="显示已关闭列"
-              checked={closed}
-              onChange={(checked) => set(showClosed, checked)}
-            />
-            <Text muted size="xs">{`每 ${AUTO_REFRESH_MS / 1000} 秒自动刷新`}</Text>
-          </Row>
+          <Switch
+            label="显示已关闭列"
+            checked={closed}
+            onChange={(checked) => set(showClosed, checked)}
+          />
         </Stack>
       ) : null}
 
@@ -1701,9 +1754,9 @@ function renderBoard(snap: BoardSnapshot | null) {
       ) : null}
 
       {snap && filtered.length > 0 ? (
-        <Box direction="row" gap="sm" align="start" scroll="x" width="100%">
-          {visibleColumns.map(renderColumn)}
-        </Box>
+        <Stack gap="md">
+          {visibleSections.map(renderSection)}
+        </Stack>
       ) : null}
     </Stack>
   )
@@ -1712,5 +1765,6 @@ function renderBoard(snap: BoardSnapshot | null) {
 export default function Panel() {
   const snap = read(snapshot)
   const selected = read(selectedItem)
+  if (panelCtx) noteVisibility(read(panelCtx.visible))
   return selected !== null ? renderDetail() : renderBoard(snap)
 }

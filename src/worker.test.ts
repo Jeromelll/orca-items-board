@@ -1,6 +1,6 @@
 import type { JsonValue } from 'orca/host'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { createWorker, SNAPSHOT_STORAGE_KEY } from './worker'
+import { createWorker, decodePersistedSnapshot, encodePersistedSnapshot, readItemsDbStamp, SNAPSHOT_STORAGE_KEY } from './worker'
 import type { RunOrca } from './orca-cli'
 import type { BoardBot, BoardSnapshot } from './protocol'
 
@@ -100,6 +100,7 @@ test('serves a fresh snapshot, caches it briefly, persists it and revalidates st
     run: runner.run,
     now: () => now,
     cacheTtlMs: 10_000,
+    dbStamp: () => null,
     collect: { readBots: () => [ADA] }
   })
   const host = mockHost()
@@ -111,7 +112,9 @@ test('serves a fresh snapshot, caches it briefly, persists it and revalidates st
   assert.equal(first.stale, undefined)
   assert.equal(runner.counts().botListCalls, 0)
   assert.equal(runner.counts().itemCalls, 1)
-  const persisted = host.data().storage[SNAPSHOT_STORAGE_KEY] as BoardSnapshot
+  const rawStored = host.data().storage[SNAPSHOT_STORAGE_KEY]
+  assert.equal(typeof rawStored, 'string')
+  const persisted = decodePersistedSnapshot(rawStored)
   assert.ok(persisted)
   assert.equal(persisted.items[0].title, 'Demo item')
   assert.equal(persisted.stale, undefined)
@@ -218,7 +221,8 @@ test('serves the persisted snapshot right after a worker restart, then swaps in 
   assert.equal(runner2.counts().botListCalls, 0)
   assert.deepEqual(worker2.logs, [])
 
-  const stored = host.data().storage[SNAPSHOT_STORAGE_KEY] as BoardSnapshot
+  const stored = decodePersistedSnapshot(host.data().storage[SNAPSHOT_STORAGE_KEY])
+  assert.ok(stored)
   assert.equal(stored.items[0].title, 'Fresh after restart')
   assert.equal(stored.stale, undefined)
   await worker2.deactivate()
@@ -632,6 +636,7 @@ test('invalidates the snapshot cache after a successful mutation', async () => {
         run,
         now: () => 1_000,
         cacheTtlMs: 60_000,
+        dbStamp: () => 'stamp-same',
         collect: { readBots: () => [ADA] }
       })
     },
@@ -751,4 +756,113 @@ test('sends answer comments with in-progress status and needs-you quick-reply op
     /一行/
   )
   await worker.deactivate()
+})
+
+test('skips CLI calls while the Items DB stamp is unchanged, even past the TTL', async () => {
+  let now = 1_000
+  let stamp = 's1'
+  const runner = makeRunner([demoItem('First')])
+  const worker = await mountWorker(
+    {
+      default: createWorker({
+        run: runner.run,
+        now: () => now,
+        cacheTtlMs: 10_000,
+        dbStamp: () => stamp,
+        collect: { readBots: () => [ADA] }
+      })
+    },
+    { host: mockHost() }
+  )
+
+  const first = await worker.request('items.snapshot', { force: false })
+  assert.equal(first.items[0].title, 'First')
+  assert.equal(runner.counts().itemCalls, 1)
+
+  // Well past the old TTL, but the DB stamp did not move: answer from memory, no CLI.
+  now += 120_000
+  const cached = await worker.request('items.snapshot', { force: false })
+  assert.equal(cached.items[0].title, 'First')
+  assert.equal(cached.stale, undefined)
+  assert.equal(runner.counts().itemCalls, 1)
+
+  // An item changes elsewhere: the stamp moves, so the next poll recollects and waits fresh.
+  stamp = 's2'
+  runner.setItems([demoItem('Changed elsewhere')])
+  const fresh = await worker.request('items.snapshot', { force: false })
+  assert.equal(fresh.items[0].title, 'Changed elsewhere')
+  assert.equal(fresh.stale, undefined)
+  assert.equal(runner.counts().itemCalls, 2)
+  await worker.deactivate()
+})
+
+test('reads DB stamps from sqlite and -wal and tolerates missing files', async () => {
+  const { mkdtempSync, rmSync, writeFileSync, utimesSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'orca-items-stamp-'))
+  try {
+    const db = join(dir, 'bot-items.sqlite')
+    assert.equal(readItemsDbStamp(db, `${db}-wal`), null)
+
+    writeFileSync(db, 'abc')
+    const first = readItemsDbStamp(db, `${db}-wal`)
+    assert.ok(first && first.includes('main='))
+
+    // Touching the -wal file changes the stamp without touching the main DB.
+    writeFileSync(`${db}-wal`, 'wal-1')
+    const withWal = readItemsDbStamp(db, `${db}-wal`)
+    assert.ok(withWal && withWal !== first)
+    const later = new Date(Date.now() + 5_000)
+    utimesSync(`${db}-wal`, later, later)
+    const touched = readItemsDbStamp(db, `${db}-wal`)
+    assert.ok(touched && touched !== withWal)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('persists a large snapshot compressed under the 256 KiB storage cap and loads it back', async () => {
+  const big = storedSnapshot('Large item')
+  big.items = Array.from({ length: 900 }, (_, index) => ({
+    ...big.items[0],
+    key: `Ada:u${index}`,
+    uid: `u${index}`,
+    number: index + 1,
+    title: `工单标题 ${index + 1}：检查库存、回复邮件并更新记录`,
+    updatedAt: 5 + index
+  }))
+  const raw = JSON.stringify(big)
+  assert.ok(raw.length > 262_144, 'test fixture should exceed the old cap')
+  const encoded = encodePersistedSnapshot(big)
+  assert.ok(encoded.length < 262_144, 'compressed cache should fit under the cap')
+  assert.ok(encoded.length < raw.length)
+
+  const decoded = decodePersistedSnapshot(encoded)
+  assert.ok(decoded)
+  assert.equal(decoded.items.length, 900)
+  assert.equal(decoded.items[899].title, big.items[899].title)
+
+  const host = mockHost({ storage: { [SNAPSHOT_STORAGE_KEY]: encoded } })
+  const runner = makeRunner()
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  runner.setDelay(gate)
+  const worker = await mountWorker(
+    { default: createWorker({ run: runner.run, now: () => 2_000, collect: { readBots: () => [ADA] } }) },
+    { host }
+  )
+  const cached = await worker.request('items.snapshot', { force: false })
+  assert.equal(cached.stale, true)
+  assert.equal(cached.items.length, 900)
+  release()
+  const fresh = await worker.request('items.snapshot', { force: false, acceptStale: false })
+  assert.equal(fresh.stale, undefined)
+  assert.equal(fresh.items[0].title, 'Demo item')
+  await worker.deactivate()
+
+  // Corrupt compressed data is ignored rather than crashing the panel.
+  assert.equal(decodePersistedSnapshot('orca-items-board:snapshot:v2:gz:not-gzip'), null)
 })

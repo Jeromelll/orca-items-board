@@ -16,6 +16,12 @@ function assertClean(current: TestPanel): void {
   assert.deepEqual(current.refusals, [])
 }
 
+async function openRow(current: TestPanel, pattern: RegExp): Promise<void> {
+  const row = current.find({ type: 'ListItem', text: pattern })
+  assert.ok(row, `expected a row matching ${pattern}`)
+  await current.press(row)
+}
+
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void } {
   let resolve: (value: T) => void = () => {}
   let reject: (error: unknown) => void = () => {}
@@ -36,19 +42,36 @@ test('renders Chinese columns, counts, cards, waiting text and question text', a
   assert.ok(view.find({ text: '进行中 2' }))
   assert.ok(view.find({ text: '等待中 2' }))
   assert.ok(view.find({ text: '已计划 2' }))
-  assert.ok(view.find({ text: '已关闭 2' }))
   assert.ok(view.find({ text: '共 9 条' }))
-  assert.ok(view.find({ text: /更新于 \d{2}:\d{2}/ }))
+  assert.ok(view.find({ text: /刚刚更新 · 自动更新/ }))
+  assert.ok(view.findAll({ type: 'List' }).length >= 4)
+  assert.ok(view.find({ type: 'RelativeTime' }))
 
-  // Card fields: number, title, bot and relative time.
-  assert.ok(view.find({ text: /^#12 / }))
-  assert.ok(view.find({ text: /确认 Q3 供应商报价单/ }))
+  // Rows: number + title, bot · relative time and status snippets, no per-item card boxes.
+  assert.ok(view.find({ text: /^#12 确认 Q3 供应商报价单$/ }))
   assert.ok(view.find({ text: /等待：已发邮件问渠道库存/ }))
   assert.ok(view.find({ text: /需要你：运费条款按 A 版还是 B 版走/ }))
   assert.ok(view.findAll({ text: /Ada/ }).length >= 1)
+  assert.equal(view.findAll({ type: 'Box' }).some((box) => box.props.width === 256), false)
 
-  // Closed items are hidden until the fifth column is toggled on.
+  // Closed items are hidden by default behind the 显示已关闭列 toggle.
+  assert.equal(view.find({ text: '已关闭 2' }), null)
   assert.equal(view.find({ text: /归档上月会议记录/ }), null)
+  assertClean(view)
+})
+
+test('collapses and expands grouped sections from their header', async () => {
+  const host = mockHost({ requests: { 'items.snapshot': () => demoSnapshot() } })
+  view = await mount(panel, { host })
+  await view.settled()
+
+  await view.press({ type: 'ListItem', text: /需要你 1/ })
+  assert.equal(view.find({ text: /确认 Q3 供应商报价单/ }), null)
+  assert.ok(view.find({ text: '需要你 1' }))
+  assert.ok(view.find({ text: /整理季度研究纪要/ }))
+
+  await view.press({ type: 'ListItem', text: /需要你 1/ })
+  assert.ok(view.find({ text: /确认 Q3 供应商报价单/ }))
   assertClean(view)
 })
 
@@ -196,7 +219,7 @@ test('opens the native-like detail view with markdown body, needs-you buttons, l
   view = await mount(panel, { host })
   await view.settled()
 
-  await view.press({ label: /^#12 确认 Q3 供应商报价单$/ })
+  await openRow(view, /确认 Q3 供应商报价单/)
   await view.settled()
 
   // Header: native subtitle, title with edit pencil, status badge, chat and position.
@@ -278,7 +301,7 @@ test('posts a comment with the 评论 button, clears the draft on success and ke
   })
   view = await mount(panel, { host })
   await view.settled()
-  await view.press({ label: /^#12 / })
+  await openRow(view, /确认 Q3 供应商报价单/)
   await view.settled()
 
   await view.type({ label: '添加评论' }, '我看 B 版，月结更稳。')
@@ -335,7 +358,7 @@ test('waiting status opens the inline wait prompt and handles conflicts with a r
   })
   view = await mount(panel, { host })
   await view.settled()
-  await view.press({ label: /^#12 / })
+  await openRow(view, /确认 Q3 供应商报价单/)
   await view.settled()
 
   await view.select({ label: '更多' }, 'waiting')
@@ -385,7 +408,7 @@ test('one-click done, cancel with reason, inline needs-you form and status direc
   })
   view = await mount(panel, { host })
   await view.settled()
-  await view.press({ label: /^#12 / })
+  await openRow(view, /确认 Q3 供应商报价单/)
   await view.settled()
 
   // 完成 applies directly with expectedVersion and no extra note.
@@ -480,7 +503,7 @@ test('answers a single-select needs-you question with one click and moves it to 
   })
   view = await mount(panel, { host })
   await view.settled()
-  await view.press({ label: /^#12 / })
+  await openRow(view, /确认 Q3 供应商报价单/)
   await view.settled()
 
   await view.press({ type: 'ListItem', text: /B 版：单价高 2%、月结/ })
@@ -542,7 +565,7 @@ test('answers a multi-question needs-you ask in one comment with selections and 
   })
   view = await mount(panel, { host })
   await view.settled()
-  await view.press({ label: /^#12 / })
+  await openRow(view, /确认 Q3 供应商报价单/)
   await view.settled()
 
   assert.ok(view.find({ text: '可多选' }))
@@ -581,7 +604,7 @@ test('edits title, description and doneMeans in place and sends only changed fie
   })
   view = await mount(panel, { host })
   await view.settled()
-  await view.press({ label: /^#18 / })
+  await openRow(view, /整理季度研究纪要/)
   await view.settled()
 
   assert.ok(view.find({ label: '编辑标题' }))
@@ -622,7 +645,7 @@ test('edits title, description and doneMeans in place and sends only changed fie
 
   // Empty fields show subtle placeholders.
   await view.press({ text: '返回看板' })
-  await view.press({ label: /^#25 / })
+  await openRow(view, /评估新市场进入方案/)
   await view.settled()
   assert.ok(view.find({ text: '暂无描述' }))
   assertClean(view)
@@ -643,7 +666,7 @@ test('reassigns with a bot picker, optional note and wake-up warning', async () 
   })
   view = await mount(panel, { host })
   await view.settled()
-  await view.press({ label: /^#18 / })
+  await openRow(view, /整理季度研究纪要/)
   await view.settled()
 
   assert.ok(view.find({ text: '负责人：Ada' }))
@@ -690,7 +713,7 @@ test('closed items hide edit actions, show a reopen action and keep comments', a
   view = await mount(panel, { host })
   await view.settled()
   await view.toggle({ label: '显示已关闭列' })
-  await view.press({ label: /^#3 归档上月会议记录$/ })
+  await openRow(view, /归档上月会议记录/)
   await view.settled()
 
   assert.ok(view.find({ text: '已完成' }))
@@ -729,7 +752,7 @@ test('prev/next navigation follows the current filtered board list', async () =>
   view = await mount(panel, { host })
   await view.settled()
   await view.select({ label: '筛选 bot' }, 'Ada')
-  await view.press({ label: /^#12 / })
+  await openRow(view, /确认 Q3 供应商报价单/)
   await view.settled()
 
   assert.ok(view.find({ text: '第 1 项，共 4 项' }))
@@ -784,7 +807,7 @@ test('shows waiting details and the last 20 feed entries with 显示更早的', 
   })
   view = await mount(panel, { host })
   await view.settled()
-  await view.press({ label: /^#7 / })
+  await openRow(view, /等待渠道回复库存/)
   await view.settled()
 
   assert.ok(view.find({ text: '等待中' }))
@@ -814,7 +837,7 @@ test('shows a pending state while a mutation is in flight', async () => {
   })
   view = await mount(panel, { host })
   await view.settled()
-  await view.press({ label: /^#18 / })
+  await openRow(view, /整理季度研究纪要/)
   await view.settled()
 
   await view.type({ label: '添加评论' }, '提交中测试')
@@ -955,7 +978,7 @@ test('missing chatId disables writes and shows the refresh warning', async () =>
   })
   view = await mount(panel, { host })
   await view.settled()
-  await view.press({ label: /^#18 / })
+  await openRow(view, /整理季度研究纪要/)
   await view.settled()
 
   assert.ok(view.find({ text: /该工单缺少所属会话 chatId，无法写入/ }))
@@ -1008,5 +1031,117 @@ test('long titles, URLs, links and option labels stay inside full-width wrapping
   assert.ok(view.find({ text: /FundaAI 的采集和推送要改到多及时/ }))
   assert.equal(view.find({ label: '其他…' })?.props.placeholder, '你的回答…')
   assert.ok(base.items[0].title.includes(LONG_TOKEN))
+  assertClean(view)
+})
+
+test('polls every 2-3 seconds while visible, skips while hidden and wakes on visibility', async () => {
+  let calls = 0
+  let title = '轮询刷新前标题'
+  const host = mockHost({
+    requests: {
+      'items.snapshot': () => {
+        calls += 1
+        const snap = demoSnapshot()
+        snap.fetchedAt = Date.now()
+        snap.items = snap.items.map((item, index) =>
+          index === 0 ? { ...item, title } : item
+        )
+        return snap
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  await view.settled()
+
+  assert.ok(panel.AUTO_REFRESH_MS >= 2_000 && panel.AUTO_REFRESH_MS <= 3_000)
+  assert.equal(calls, 1)
+
+  await view.type({ label: '搜索工单' }, '刷新')
+  assert.ok(view.find({ text: /轮询刷新前标题/ }))
+
+  title = '轮询刷新后的标题'
+  await new Promise((resolve) => setTimeout(resolve, panel.AUTO_REFRESH_MS + 300))
+  await view.settled()
+  assert.ok(calls >= 2)
+  assert.ok(view.find({ text: /轮询刷新后的标题/ }))
+  assert.equal(view.valueOf({ label: '搜索工单' }), '刷新')
+
+  // Hidden panels stop polling; becoming visible again refreshes without waiting for the timer.
+  await view.setVisible(false)
+  const beforeHidden = calls
+  await new Promise((resolve) => setTimeout(resolve, panel.AUTO_REFRESH_MS + 300))
+  await view.settled()
+  assert.equal(calls, beforeHidden)
+
+  title = '重新可见后的刷新标题'
+  await view.setVisible(true)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await view.settled()
+  assert.equal(calls, beforeHidden + 1)
+  assert.ok(view.find({ text: /重新可见后的刷新标题/ }))
+  assert.equal(view.valueOf({ label: '搜索工单' }), '刷新')
+  assertClean(view)
+})
+
+test('reloads an open detail after a snapshot change without clobbering drafts', async () => {
+  let snapshotCalls = 0
+  let detailCalls = 0
+  let phase = 1
+  const host = mockHost({
+    requests: {
+      'items.snapshot': () => {
+        snapshotCalls += 1
+        const snap = demoSnapshot()
+        snap.fetchedAt = Date.now() + snapshotCalls * 1_000
+        if (phase >= 2) {
+          snap.items = snap.items.map((item) =>
+            item.number === 12
+              ? { ...item, status: 'in_progress', version: 4, updatedAt: Date.now() }
+              : item
+          )
+        }
+        return snap
+      },
+      'items.detail': (input: { number: number }) => {
+        detailCalls += 1
+        const detail = demoDetail(input.number)
+        if (phase >= 2) {
+          return {
+            ...detail,
+            item: { ...detail.item, status: 'in_progress', version: 4, updatedAt: Date.now() },
+            question: null
+          }
+        }
+        return detail
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  await view.settled()
+  await openRow(view, /确认 Q3 供应商报价单/)
+  await view.settled()
+  assert.equal(detailCalls, 1)
+
+  await view.type({ label: '添加评论' }, '草稿别丢')
+  phase = 2
+  await view.setVisible(false)
+  await view.setVisible(true)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await view.settled()
+
+  assert.ok(snapshotCalls >= 2)
+  assert.equal(detailCalls, 2)
+  assert.equal(view.valueOf({ label: '添加评论' }), '草稿别丢')
+  assert.ok(view.find({ text: '事项 #12 · 供应商报价核对' }))
+  assertClean(view)
+})
+
+test('keeps long board titles in wrapping list rows without column cards', async () => {
+  const host = mockHost({ requests: { 'items.snapshot': () => demoLongSnapshot() } })
+  view = await mount(panel, { host })
+  await view.settled()
+
+  assert.ok(view.find({ type: 'ListItem', text: new RegExp(LONG_TOKEN.slice(0, 24)) }))
+  assert.equal(view.findAll({ type: 'Box' }).some((box) => box.props.width === 256), false)
   assertClean(view)
 })

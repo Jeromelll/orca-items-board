@@ -1,5 +1,9 @@
 // The plugin worker: answers the panel's requests by running the local `orca` CLI. Snapshots are
 // cached briefly; writes run as the owning bot chat (ORCA_AGENT_SESSION_ID) and invalidate the cache.
+import { statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import type { JsonValue } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { collectBoard, itemFromCommandResult, normalizeDetail, type CollectOptions } from './board'
@@ -29,12 +33,69 @@ export interface WorkerDeps {
   cacheTtlMs?: number
   chatCacheTtlMs?: number
   collect?: Omit<CollectOptions, 'now'>
+  /** Reads the Orca Items SQLite change stamp; null when the DB files are unreadable/missing. */
+  dbStamp?: () => string | null
+  /** Overrides the Items DB path; tests can point it at a temp folder. */
+  dbPath?: string
 }
 
 const DEFAULT_CACHE_TTL_MS = 15_000
 const DEFAULT_CHAT_CACHE_TTL_MS = 60_000
 /** Plugin-storage key for the last successful snapshot (survives worker reaping). */
 export const SNAPSHOT_STORAGE_KEY = 'snapshot.v1'
+const SNAPSHOT_FORMAT_PREFIX = 'orca-items-board:snapshot:v2:gz:'
+
+/** Default location of Orca's Items SQLite database on macOS (home-relative for tests/other OSes). */
+export function defaultItemsDbPath(home: string = homedir()): string {
+  return join(home, 'Library', 'Application Support', 'orca', 'bot-items.sqlite')
+}
+
+function fileStamp(path: string): string | null {
+  try {
+    const stat = statSync(path)
+    return `${stat.mtimeMs}:${stat.size}`
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Cheap change stamp over `bot-items.sqlite` and its `-wal` sidecar. Returns null when neither
+ * file can be statted, so the worker can fall back to its TTL cache instead of trusting a fake
+ * "unchanged" stamp.
+ */
+export function readItemsDbStamp(
+  dbPath: string = defaultItemsDbPath(),
+  walPath: string = `${dbPath}-wal`
+): string | null {
+  const main = fileStamp(dbPath)
+  const wal = fileStamp(walPath)
+  if (main === null && wal === null) return null
+  return `main=${main ?? '-'};wal=${wal ?? '-'}`
+}
+
+/** Compresses the snapshot into a string so it fits Orca's 256 KiB plugin-storage value cap. */
+export function encodePersistedSnapshot(snapshot: BoardSnapshot): string {
+  const clean = withoutStale(snapshot)
+  const compressed = gzipSync(Buffer.from(JSON.stringify(clean), 'utf8')).toString('base64')
+  return `${SNAPSHOT_FORMAT_PREFIX}${compressed}`
+}
+
+/** Reads the current compressed format, the older plain-object format, or returns null. */
+export function decodePersistedSnapshot(raw: unknown): BoardSnapshot | null {
+  if (isStoredSnapshot(raw)) return withoutStale(raw)
+  if (typeof raw !== 'string' || !raw.startsWith(SNAPSHOT_FORMAT_PREFIX)) return null
+  try {
+    const json = gunzipSync(
+      Buffer.from(raw.slice(SNAPSHOT_FORMAT_PREFIX.length), 'base64')
+    ).toString('utf8')
+    const parsed = JSON.parse(json) as unknown
+    if (isStoredSnapshot(parsed)) return withoutStale(parsed)
+  } catch {
+    // Corrupt or truncated cache: ignore it and wait for a fresh snapshot.
+  }
+  return null
+}
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message
@@ -150,7 +211,9 @@ export function createWorker(deps: WorkerDeps): (orca: OrcaWorkerApi) => void {
   const now = deps.now ?? Date.now
   const cacheTtlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
   const chatCacheTtlMs = deps.chatCacheTtlMs ?? DEFAULT_CHAT_CACHE_TTL_MS
-  let cache: { snapshot: BoardSnapshot; at: number } | null = null
+  const dbPath = deps.dbPath ?? defaultItemsDbPath()
+  const readStamp = deps.dbStamp ?? (() => readItemsDbStamp(dbPath))
+  let cache: { snapshot: BoardSnapshot; at: number; stamp: string | null } | null = null
   let inFlight: Promise<BoardSnapshot> | null = null
   let persisted: BoardSnapshot | null = null
   let persistedLoad: Promise<void> | null = null
@@ -160,12 +223,21 @@ export function createWorker(deps: WorkerDeps): (orca: OrcaWorkerApi) => void {
     cache = null
   }
 
+  function safeStamp(): string | null {
+    try {
+      return readStamp() ?? null
+    } catch {
+      return null
+    }
+  }
+
   function ensurePersistedLoaded(orca: OrcaWorkerApi): Promise<void> {
     if (!persistedLoad) {
       persistedLoad = (async () => {
         try {
           const raw = await orca.storage.get(SNAPSHOT_STORAGE_KEY)
-          if (isStoredSnapshot(raw)) persisted = withoutStale(raw)
+          const decoded = decodePersistedSnapshot(raw)
+          if (decoded) persisted = decoded
         } catch (error) {
           orca.log(`items.snapshot: 读取本地缓存失败：${errorMessage(error)}`)
         }
@@ -178,7 +250,10 @@ export function createWorker(deps: WorkerDeps): (orca: OrcaWorkerApi) => void {
     const clean = withoutStale(snapshot)
     persisted = clean
     try {
-      await orca.storage.set(SNAPSHOT_STORAGE_KEY, clean as unknown as JsonValue)
+      await orca.storage.set(
+        SNAPSHOT_STORAGE_KEY,
+        encodePersistedSnapshot(clean) as unknown as JsonValue
+      )
     } catch (error) {
       orca.log(`items.snapshot: 写入本地缓存失败：${errorMessage(error)}`)
     }
@@ -186,10 +261,13 @@ export function createWorker(deps: WorkerDeps): (orca: OrcaWorkerApi) => void {
 
   function startRefresh(orca: OrcaWorkerApi): Promise<BoardSnapshot> {
     if (inFlight) return inFlight
+    // Capture the stamp before collecting: a write during collection bumps the stamp, so the
+    // next poll sees the mismatch and refreshes again instead of pinning a stale snapshot.
+    const stampAtStart = safeStamp()
     const task = (async (): Promise<BoardSnapshot> => {
       try {
         const snapshot = await collectBoard(deps.run, { ...deps.collect, now })
-        cache = { snapshot, at: now() }
+        cache = { snapshot, at: now(), stamp: stampAtStart }
         await savePersisted(orca, snapshot)
         if (snapshot.partialErrors.length > 0) {
           orca.log(
@@ -258,14 +336,32 @@ export function createWorker(deps: WorkerDeps): (orca: OrcaWorkerApi) => void {
       const force = input?.force === true
       const acceptStale = input?.acceptStale !== false
       await ensurePersistedLoaded(orca)
-      if (!force && cache && now() - cache.at < cacheTtlMs) return cache.snapshot
-      const staleSnapshot = cache?.snapshot ?? persisted
-      if (!force && acceptStale && staleSnapshot) {
-        // Stale-while-revalidate: answer with the last snapshot immediately, refresh in background.
-        void startRefresh(orca).catch((error) => {
-          orca.log(`items.snapshot: 后台刷新失败：${errorMessage(error)}`)
-        })
-        return { ...staleSnapshot, stale: true }
+      if (!force) {
+        const stamp = safeStamp()
+        if (cache) {
+          if (stamp !== null) {
+            // Unchanged Items DB: the in-memory snapshot is still current, even past its TTL.
+            if (cache.stamp === stamp) return cache.snapshot
+            // The DB changed (or the cache has no stamp yet): wait for a fresh collection.
+            return startRefresh(orca)
+          }
+          // DB files unreadable: keep the old TTL + stale-while-revalidate behavior.
+          if (now() - cache.at < cacheTtlMs) return cache.snapshot
+          if (acceptStale) {
+            void startRefresh(orca).catch((error) => {
+              orca.log(`items.snapshot: 后台刷新失败：${errorMessage(error)}`)
+            })
+            return { ...cache.snapshot, stale: true }
+          }
+          return startRefresh(orca)
+        }
+        if (acceptStale && persisted) {
+          // First paint after worker idle-reap: answer from storage immediately, refresh behind it.
+          void startRefresh(orca).catch((error) => {
+            orca.log(`items.snapshot: 后台刷新失败：${errorMessage(error)}`)
+          })
+          return { ...persisted, stale: true }
+        }
       }
       return startRefresh(orca)
     })
