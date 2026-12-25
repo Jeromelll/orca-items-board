@@ -92,7 +92,7 @@ orca plugin shot local.bot-items-board --width 400 --out ./shots/board.png --jso
 
 ## 使用
 
-安装并启用后，在 Orca 右侧边栏的活动栏（插件面板入口）点击「工单看板」即可打开。面板图标为 `flag`，不与 Orca 自带的「插件」图标（`blocks`）重复。也可以用命令：
+安装并启用后，在 Orca 右侧边栏的活动栏（插件面板入口）点击「工单看板」即可打开。面板图标是内联 SVG 的三栏看板（实心填充，与「未读分拣」的 `flag` 线框图标区分）。也可以用命令：
 
 ```sh
 orca plugin open jeromelll.bot-items-board --panel items-board

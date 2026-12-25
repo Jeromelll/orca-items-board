@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "bot-items-board",
   "name": "Orca Items Board",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "跨 bot 聚合 Orca Items 的交互看板：按状态分组的原生列表、2 秒自动刷新、筛选搜索，点开事项以原生风格阅读视图查看并评论、改状态、就地编辑、转派、回答需要你问题和新建工单。",
   "author": {
     "name": "Jerome Wang",
@@ -11,7 +11,7 @@
   "repository": "https://github.com/Jeromelll/orca-items-board",
   "license": "MIT",
   "engines": {
-    "orca": ">=1.4.248"
+    "orca": ">=1.4.274"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -21,7 +21,11 @@
       {
         "id": "items-board",
         "title": "工单看板",
-        "icon": "flag",
+        "icon": {
+          "path": "M5 3H7A1 1 0 0 1 8 4V17A1 1 0 0 1 7 18H5A1 1 0 0 1 4 17V4A1 1 0 0 1 5 3ZM11 3H13A1 1 0 0 1 14 4V12A1 1 0 0 1 13 13H11A1 1 0 0 1 10 12V4A1 1 0 0 1 11 3ZM17 3H19A1 1 0 0 1 20 4V20A1 1 0 0 1 19 21H17A1 1 0 0 1 16 20V4A1 1 0 0 1 17 3Z",
+          "viewBox": "0 0 24 24",
+          "mode": "fill"
+        },
         "entry": "src/panel.html",
         "ui": "html"
       }
